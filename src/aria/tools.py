@@ -163,12 +163,16 @@ class ToolRunner:
     def __init__(self) -> None:
         self._user_text: list[str] = []
         self._user_numbers: set[float] = set()
+        # Prices for the next plan. Emptied once a plan is saved or a trade is closed,
+        # so a new plan cannot reuse the old trade's stop and target unnoticed.
+        self._plan_numbers: set[float] = set()
         self._user_times: set[str] = set()
 
     def record_user_message(self, text: str) -> None:
         self._user_text.append(_normalized_text(text))
         for match in _NUMBER_PATTERN.findall(text):
             self._user_numbers.add(float(match.replace(",", "")))
+            self._plan_numbers.add(float(match.replace(",", "")))
         for match in _TIME_PATTERN.findall(text):
             hours, minutes = match.split(":")
             self._user_times.add(f"{int(hours):02d}:{minutes}")
@@ -182,6 +186,16 @@ class ToolRunner:
         if abs(number) not in self._user_numbers:
             raise ValueError(
                 f"The user has not said {name} = {value}. Ask them for it; do not guess."
+            )
+        return number
+
+    def _stated_plan_price(self, name: str, value):
+        """Return a price stated for this plan, not one left over from an earlier trade."""
+        number = self._stated_number(name, value)
+        if abs(number) not in self._plan_numbers:
+            raise ValueError(
+                f"{name} = {value} belongs to an earlier trade. Ask the user for the "
+                "price they want for this plan; do not reuse it."
             )
         return number
 
@@ -265,9 +279,9 @@ class ToolRunner:
     def _tool_plan_trade(
         self, symbol, entry, stop, target, strategy=None, what_if=False
     ) -> dict:
-        entry = self._stated_number("entry", entry)
-        stop = self._stated_number("stop", stop)
-        target = self._stated_number("target", target)
+        entry = self._stated_plan_price("entry", entry)
+        stop = self._stated_plan_price("stop", stop)
+        target = self._stated_plan_price("target", target)
         account = prompts.remind_if_account_is_old(accounts.validate_account())
         try:
             instrument = instruments.get_instrument(symbol)
@@ -301,6 +315,7 @@ class ToolRunner:
             return result
         path = journals.create_journal(data, strategy=strategy)
         print(f"Journal created: {path}")
+        self._plan_numbers.clear()
         result["journal"] = path.name
         result["trade_id"] = path.name[:11]
         return result
@@ -369,6 +384,7 @@ class ToolRunner:
             quote_to_account_rate=rate,
             realised_pnl=realised_pnl,
         )
+        self._plan_numbers.clear()
         outcome = closed["result"]
         source = "from your platform" if realised_pnl is not None else "calculated, estimate"
         print(
