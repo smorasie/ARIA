@@ -1,8 +1,8 @@
 # ARIA project phases
 
 - **Finished:** Phase 0 — Foundation
-- **Current:** Phase 2 — Trade journal
-- **Next task:** 2.3 — Mark a plan as not taken
+- **Current:** Phase 3 — Performance analysis
+- **Next task:** Keep journaling; 3.6 needs more trades before a best strategy can be named
 
 ## Open questions
 
@@ -71,7 +71,7 @@ The core is done. The remaining tasks can wait until they are needed.
 | ✅ | 1.7 First-run setup, remembered details and a weekly account size reminder |
 | ⬜ | 1.8 Forex in the terminal and journal, asking for each currency's rate to the home currency, with earnings in the home currency |
 
-## 👉 Phase 2 — Trade journal
+## Phase 2 — Trade journal
 
 **Goal:** every trade is stored with enough detail to analyse it later. JSON files
 in `data/user/` are the journal; the database holds the account and instruments.
@@ -80,22 +80,22 @@ in `data/user/` are the journal; the database holds the account and instruments.
 |---|---|
 | ✅ | 2.1 Create a journal file when a position is sized |
 | ✅ | 2.2 Record closing information: `aria close` |
-| 👉 | 2.3 Mark a plan as not taken, so it is left out of results |
+| ✅ | 2.3 Mark a plan as not taken, so it is left out of results: `aria skip` |
 | ✅ | 2.4 Add opening time, closing time and notes headers to the current journals |
 | ⬜ | 2.5 Check journals for missing or inconsistent data |
 
-## ⬜ Phase 3 — Performance analysis
+## 👉 Phase 3 — Performance analysis
 
 **Goal:** answer questions about performance from journal data, using Python only.
 
 | | Task |
 |---|---|
-| ⬜ | 3.1 Core statistics: win rate, average win and loss, and expectancy |
-| ⬜ | 3.2 Breakdowns by strategy, instrument, session and time of day |
-| ⬜ | 3.3 Period reports, such as "which strategy worked best last month, and when" |
-| ⬜ | 3.4 Answer these questions in the chat |
-| ⬜ | 3.5 Clear handling of trades with no planned stop, which have no R value |
-| ⬜ | 3.6 Warnings when a sample is too small to draw a conclusion from |
+| ✅ | 3.1 Core statistics: win rate, average win and loss, and expectancy |
+| ✅ | 3.2 Breakdowns by strategy, instrument and time of day: `aria stats` |
+| ✅ | 3.3 Period reports, such as "which strategy worked best last month, and when" |
+| ✅ | 3.4 Answer these questions in the chat |
+| ✅ | 3.5 Clear handling of trades with no planned stop, which have no R value |
+| ✅ | 3.6 Warnings when a sample is too small to draw a conclusion from |
 
 ## Phase 4 — Conversation and terminal experience
 

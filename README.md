@@ -25,8 +25,8 @@ deterministic Python code rather than by an AI model.
 
 Phase 2 — Trade journal. See [docs/PHASES.md](docs/PHASES.md) for the full roadmap.
 
-ARIA can size futures positions and keep the journal, in plain English or with
-commands. Statistics and second opinions from outside AI tools are not built yet.
+ARIA can size futures positions, keep the journal and report your performance, in
+plain English or with commands. Second opinions from outside AI tools are not built yet.
 
 ## Getting started
 
@@ -65,6 +65,9 @@ Thinking of shorting TEST at 20000, stop 20020, target 19950. How many contracts
 Closed it. Got in at 20004 at 09:10, out at 19960 at 09:40, 5 contracts.
 - Waited for confirmation
 - Took profit early
+I decided not to take it, the spread was too wide
+What's my expectancy?
+Look at last month. Which strategy worked best, and when?
 My account is 10500 now
 ```
 
@@ -92,11 +95,23 @@ Everything can also be done with commands, without Ollama.
 .venv/bin/aria rate EUR 0.8
 .venv/bin/aria plan TEST --entry 20000 --stop 20020 --target 19950
 .venv/bin/aria close
+.venv/bin/aria skip
+.venv/bin/aria stats --last-month
 ```
 
 `aria plan` creates `data/user/YYMMDD-HHMM-{instrument}.json`, using UTC time. Add
 `--no-journal` to only calculate, or `--notes` to also enter your analysis.
-`aria close` asks for the prices, times, P&L and your final thoughts.
+`aria close` asks for the prices, times, P&L and your final thoughts. `aria skip` marks a
+plan you decided not to take, so it stays out of your results.
+
+## Performance
+
+Results are calculated by Python from closed journals, in your home currency. Expectancy is
+your average net result per trade. Expectancy in R divides each result by the planned risk,
+so it only covers trades with a planned stop.
+
+ARIA won't name a best strategy and time until a group has at least 5 trades, and it warns
+you when the overall sample is under 30 trades.
 
 ## Development setup
 
@@ -123,6 +138,7 @@ aria/
 │       ├── local/database.py   # SQLite setup and migrations
 │       ├── sql/                # schema, migrations and demo data
 │       ├── account_repository.py
+│       ├── analysis.py         # performance statistics
 │       ├── assistant.py        # chat through Ollama
 │       ├── cli.py              # terminal commands
 │       ├── exchange_rates.py

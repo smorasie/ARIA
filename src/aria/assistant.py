@@ -8,6 +8,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from aria import account_repository as accounts
+from aria import journal as journals
 from aria.tools import TOOL_SCHEMAS, ToolRunner
 
 # Only ever the Ollama service on this machine, so conversations stay local.
@@ -31,7 +32,7 @@ plain English.
 - When a tool result says shown_to_user, the user has already seen the figures. Do not \
 repeat or recalculate them; add a brief comment at most.
 - If a tool returns an error, explain it simply or ask for what is needed.
-- Statistics such as expectancy are not available yet. Say so instead of estimating.
+- Never work out statistics yourself. Use show_performance.
 - For general conversation, just reply normally. Do not use a tool.
 
 Using tools:
@@ -177,6 +178,35 @@ def saved_details_update(text: str) -> dict:
     return update
 
 
+_NOT_TAKEN_PATTERN = re.compile(
+    r"\b(?:didn'?t|did not|won'?t|will not|not going to|decided not to|chose not to) "
+    r"(?:take|open|enter|place)\b"
+    r"|\bnot taking (?:it|that|this)\b"
+    r"|\b(?:skipped|passed on)\b.*(?:\b(?:trade|plan|it|that|this)\b|\b\d{6}-\d{4}\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+_REPORT_PATTERN = re.compile(
+    r"\b(?:expectancy|win ?rate|performance|stats|statistics|how am i doing|how did i do"
+    r"|how have i (?:done|been doing)|best strategy|works? best|best time|worked best)\b"
+    r"|\bwhat(?:'s| is| was)\b.*\b(?:p&l|pnl|profit)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_TRADE_ID_PATTERN = re.compile(r"\b\d{6}-\d{4}\b")
+
+
+def is_not_taken_statement(text: str) -> bool:
+    """Return whether the user is saying they decided against a trade."""
+    stripped = text.strip()
+    if stripped.endswith("?") or _QUESTION_START.match(stripped):
+        return False
+    return bool(_NOT_TAKEN_PATTERN.search(stripped))
+
+
+def is_report_request(text: str) -> bool:
+    """Return whether the user is asking about their performance."""
+    return bool(_REPORT_PATTERN.search(text))
+
+
 def _result_reply(result_text: str) -> str | None:
     """Return Python's reply for sizing and closing results, whose figures are printed.
 
@@ -189,6 +219,10 @@ def _result_reply(result_text: str) -> str | None:
         return None
     if not isinstance(result, dict) or not result.get("shown_to_user"):
         return None
+    if result.get("report"):
+        return "Those figures are calculated directly from your journals."
+    if result.get("not_taken"):
+        return "OK. That plan won't count in your results."
     if result.get("outcome"):
         return "That's in your journal now."
     if result.get("journal"):
@@ -312,6 +346,29 @@ class Conversation:
         self.runner = runner or ToolRunner()
         self.messages = [{"role": "system", "content": _system_prompt()}]
 
+    @staticmethod
+    def _not_taken_arguments(text: str) -> dict:
+        arguments = {"reason": text.strip()}
+        if match := _TRADE_ID_PATTERN.search(text):
+            arguments["trade_id"] = match.group()
+        return arguments
+
+    def _answer_from_tool(self, name: str, arguments: dict) -> str:
+        """Run a tool directly and reply from its result, without the model."""
+        result = self.runner.run(name, arguments)
+        reply = _result_reply(result)
+        if reply is None:
+            details = json.loads(result)
+            if details.get("declined"):
+                reply = "OK, I've left that as it was."
+            elif details.get("trades_waiting_to_close"):
+                waiting = ", ".join(details["trades_waiting_to_close"])
+                reply = f"Which one do you mean? These are waiting: {waiting}."
+            else:
+                reply = f"I couldn't do that: {details.get('error')}"
+        self.messages.append({"role": "assistant", "content": reply})
+        return reply
+
     def _update_saved_details(self, update: dict) -> str:
         """Save changed details and report what really happened, without the model."""
         result = json.loads(self.runner.run("setup_account", update))
@@ -368,6 +425,10 @@ class Conversation:
             reply = self._update_saved_details(update)
             self.messages.append({"role": "assistant", "content": reply})
             return reply
+        if is_not_taken_statement(text) and journals.planned_journals():
+            return self._answer_from_tool("mark_not_taken", self._not_taken_arguments(text))
+        if is_report_request(text):
+            return self._answer_from_tool("show_performance", {"period": text})
         if looks_like_closed_trade(text):
             if reply := _result_reply(self._record_closed_trade(text) or ""):
                 self.messages.append({"role": "assistant", "content": reply})
