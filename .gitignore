@@ -1,0 +1,24 @@
+# environments
+.env
+
+# python
+.venv
+__pycache__/
+.pytest_cache/
+
+# packaging
+*.egg-info/
+
+# local databases
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# user data
+data/user/*
+!data/user/.gitkeep
+
+# change logs (local only)
+docs/changes/
