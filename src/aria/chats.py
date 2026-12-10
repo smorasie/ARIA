@@ -59,7 +59,8 @@ def touch(chat: Chat) -> None:
 
 def create_chat(title: str = DEFAULT_TITLE) -> Chat:
     now = datetime.now(timezone.utc)
-    chat = Chat(f"{now:%y%m%d-%H%M%S}-{secrets.token_hex(3)}", clean_title(title))
+    # Microseconds keep chats in the order they were created.
+    chat = Chat(f"{now:%y%m%d-%H%M%S-%f}-{secrets.token_hex(2)}", clean_title(title))
     touch(chat)
     save_chat(chat)
     return chat
