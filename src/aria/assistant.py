@@ -15,6 +15,8 @@ from aria.tools import TOOL_SCHEMAS, ToolRunner
 OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "qwen3:8b"
 MAX_TOOL_ROUNDS = 6
+# Older messages stay in the chat but are not sent, so long chats still fit the model.
+MAX_CONTEXT_MESSAGES = 24
 REQUEST_TIMEOUT_SECONDS = 300
 
 SYSTEM_PROMPT = """You are ARIA, a friendly trading journal and analysis assistant. \
@@ -75,7 +77,7 @@ These examples are only to show the format. Use the user's real details.
 The current UTC time is {now}."""
 
 
-def _system_prompt() -> str:
+def _system_prompt(topic: str | None = None) -> str:
     account = accounts.retrieve_active_account()
     profile = "No account is set up yet."
     if account is not None:
@@ -87,6 +89,11 @@ def _system_prompt() -> str:
             f"Their account size: {account['account_size']}. "
             f"Their risk per trade: {account['risk_fraction'] * 100:g}%. "
             "If they say any of these changed, use setup_account."
+        )
+    if topic:
+        profile += (
+            f' The user named this chat "{topic}", so assume that is the subject unless '
+            "they say otherwise."
         )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     return SYSTEM_PROMPT.format(now=now, profile=profile)
@@ -321,6 +328,18 @@ class OllamaClient:
         except (KeyError, ValueError) as error:
             raise OllamaError(f"Unexpected reply from Ollama: {error}") from None
 
+    def problem(self) -> str | None:
+        """Return why ARIA can't chat right now, or ``None`` if Ollama is ready."""
+        try:
+            with urllib.request.urlopen(f"{self.url}/api/tags", timeout=3) as response:
+                models = json.loads(response.read().decode("utf-8"))["models"]
+            names = {model["name"] for model in models}
+        except (OSError, KeyError, TypeError, ValueError):
+            return "Ollama is not running"
+        if self.model in names or f"{self.model}:latest" in names:
+            return None
+        return f"{self.model} is not installed"
+
 
 def _tool_names() -> set[str]:
     return {schema["function"]["name"] for schema in TOOL_SCHEMAS}
@@ -370,10 +389,30 @@ def _tool_calls_in_text(text: str) -> list[dict]:
 class Conversation:
     """One chat session: the message history and the tool loop."""
 
-    def __init__(self, client, runner: ToolRunner | None = None) -> None:
+    def __init__(
+        self,
+        client,
+        runner: ToolRunner | None = None,
+        *,
+        topic: str | None = None,
+        history: list[dict] | None = None,
+    ) -> None:
         self.client = client
         self.runner = runner or ToolRunner()
-        self.messages = [{"role": "system", "content": _system_prompt()}]
+        self.topic = topic
+        self.messages = [
+            {"role": "system", "content": _system_prompt(topic)},
+            *(history or []),
+        ]
+
+    def _context(self) -> list[dict]:
+        """Return the system prompt and recent messages, starting at a user message."""
+        if len(self.messages) <= MAX_CONTEXT_MESSAGES + 1:
+            return self.messages
+        start = len(self.messages) - MAX_CONTEXT_MESSAGES
+        while start > 1 and self.messages[start]["role"] != "user":
+            start -= 1
+        return [self.messages[0], *self.messages[start:]]
 
     @staticmethod
     def _not_taken_arguments(text: str) -> dict:
@@ -444,7 +483,7 @@ class Conversation:
     def send(self, text: str) -> str:
         """Send the user's message, run any requested tools and return ARIA's reply."""
         self.runner.record_user_message(text)
-        self.messages[0]["content"] = _system_prompt()  # saved details may have changed
+        self.messages[0]["content"] = _system_prompt(self.topic)  # saved details may have changed
         self.messages.append({"role": "user", "content": text})
         if is_decision_question(text):
             self.messages.append({"role": "assistant", "content": DECISION_REPLY})
@@ -464,7 +503,7 @@ class Conversation:
                 return reply
         saved_this_turn = False
         for _ in range(MAX_TOOL_ROUNDS):
-            message = self.client.chat(self.messages, TOOL_SCHEMAS)
+            message = self.client.chat(self._context(), TOOL_SCHEMAS)
             calls = extract_tool_calls(message)
             if not calls:
                 reply = (message.get("content") or "").strip()
@@ -497,9 +536,13 @@ class Conversation:
         return "Sorry, I got stuck on that one. Could you try saying it another way?"
 
 
+def selected_model(model: str | None = None) -> str:
+    return model or os.environ.get("ARIA_MODEL") or DEFAULT_MODEL
+
+
 def run_chat(model: str | None = None) -> int:
     """Run the interactive chat until the user leaves."""
-    selected = model or os.environ.get("ARIA_MODEL") or DEFAULT_MODEL
+    selected = selected_model(model)
     conversation = Conversation(OllamaClient(selected))
     account = accounts.retrieve_active_account()
     if account and account.get("user_name"):

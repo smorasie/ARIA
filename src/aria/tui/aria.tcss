@@ -1,0 +1,104 @@
+/* Black, with red accents. The colours are defined in theme.py. */
+
+Screen { background: $background; color: $foreground; }
+
+#main { height: 1fr; }
+
+/* Left: account and results */
+#left {
+    width: 34;
+    background: $surface;
+    border-right: solid $line;
+    padding: 1 2;
+    scrollbar-size-vertical: 1;
+}
+#left Static { height: auto; margin-bottom: 1; }
+
+/* Middle: the chat */
+#centre { width: 1fr; }
+#chat-bar { height: 2; padding: 0 2; border-bottom: solid $line; }
+#chat-title { width: 1fr; height: 1; color: $accent; text-style: bold; }
+#clock { width: auto; height: 1; color: $dim; }
+#chats { height: 1fr; }
+.chat-log { padding: 1 2; scrollbar-size-vertical: 1; }
+#no-chat { padding: 2 4; color: $dim; }
+
+.message { height: auto; margin-bottom: 1; padding: 0 1; }
+.user { border-left: thick $accent; }
+.aria { border-left: thick #00ff87; }
+.data { border: round $line; background: $surface; padding: 0 1; }
+.question { border-left: thick #ffc800; }
+.notice { color: $dim; border-left: thick $line; }
+
+#question {
+    display: none;
+    height: auto;
+    margin: 0 2;
+    padding: 0 1;
+    color: #ffc800;
+}
+#question.-waiting { display: block; }
+
+#composer {
+    height: auto;
+    min-height: 3;
+    max-height: 10;
+    margin: 0 1;
+    background: $surface;
+    border: round $line;
+}
+#composer:focus { border: round $accent; }
+#composer { border-subtitle-color: $dim; }
+
+/* Right: the logo and the list of chats */
+#right { width: 35; background: $surface; border-left: solid $line; padding: 1 1 0 1; }
+#mascot, #head, #wordmark { width: 100%; height: auto; content-align-horizontal: center; text-align: left; }
+#mascot, #head { width: 31; display: none; }
+#wordmark { width: 29; margin-left: 1; }
+#state { height: 1; width: 100%; text-align: center; margin: 1 0; }
+#chat-list {
+    height: 1fr;
+    background: $surface;
+    border: none;
+    border-top: solid $line;
+    padding: 0;
+    scrollbar-size-vertical: 1;
+}
+#chat-list:focus { border: none; border-top: solid $accent; }
+
+/* The logo shrinks to fit the height */
+.-tall #mascot { display: block; }
+.-medium #head { display: block; }
+
+/* On a narrow terminal only one side panel fits; Ctrl+B swaps them */
+.-narrow #left { display: none; }
+.-narrow.-swapped #left { display: block; }
+.-narrow.-swapped #right { display: none; }
+.-wide.-swapped #left { display: none; }
+
+Footer { background: $surface; }
+
+/* Pop-up windows */
+Dialog { align: center middle; background: black 70%; }
+#dialog {
+    width: 62;
+    max-width: 95%;
+    height: auto;
+    max-height: 95%;
+    padding: 1 2;
+    background: $surface;
+    border: round $accent;
+    border-title-color: $accent;
+    border-title-style: bold;
+}
+#dialog Label { margin-top: 1; color: $foreground; }
+#dialog .intro { margin-bottom: 0; }
+#dialog .intro { height: auto; color: $dim; }
+#dialog Input { border: none; background: $panel; height: 1; padding: 0 1; }
+#dialog Input:focus { background: #2a0f14; }
+.-tall #dialog Input { border: round $line; background: $background; height: 3; }
+.-tall #dialog Input:focus { border: round $accent; }
+#dialog .error { height: auto; color: $error; display: none; }
+#dialog .error.-shown { display: block; }
+#dialog .buttons { height: auto; margin-top: 1; align-horizontal: right; }
+#dialog Button { margin-left: 2; }
