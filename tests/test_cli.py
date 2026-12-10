@@ -1,0 +1,303 @@
+"""End-to-end tests of the terminal commands. All trade values are synthetic."""
+
+import json
+
+import pytest
+
+from aria import cli
+from aria import journal as journals
+from aria.local import database
+
+INSTRUMENT = [
+    "instrument", "add", "TEST",
+    "--name", "Synthetic Index Future",
+    "--quote-currency", "EUR",
+    "--multiplier", "1",
+    "--tick-size", "1",
+    "--margin", "500",
+    "--commission", "2",
+    "--slippage-ticks", "2",
+    "--exchange", "TESTX",
+]  # fmt: skip
+PLAN = ["plan", "test", "--entry", "20000", "--stop", "20020", "--target", "19950",
+        "--rate", "0.8", "--strategy", "Breakdown"]  # fmt: skip
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "db" / "aria.sqlite3")
+    monkeypatch.setattr(journals, "JOURNAL_DIR", tmp_path / "journals")
+    return tmp_path / "journals"
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """Feed scripted answers to prompts; running out raises EOFError like a closed stdin."""
+
+    def install(*values):
+        pending = list(values)
+
+        def fake_input(_prompt=""):
+            if not pending:
+                raise EOFError
+            return pending.pop(0)
+
+        monkeypatch.setattr("builtins.input", fake_input)
+        return pending
+
+    install()
+    return install
+
+
+def _ready():
+    assert cli.main(["setup", "--account-size", "10000", "--risk-percent", "1",
+                     "--currency", "GBP"]) == 0  # fmt: skip
+    assert cli.main(INSTRUMENT) == 0
+
+
+def _only_journal(directory):
+    files = list(directory.glob("*.json"))
+    assert len(files) == 1
+    return files[0], json.loads(files[0].read_text(encoding="utf-8"))
+
+
+def test_plan_prints_size_and_creates_journal(workspace, answers, capsys):
+    _ready()
+
+    assert cli.main(PLAN) == 0
+
+    output = capsys.readouterr().out
+    assert "Position size: 5 contract(s)" in output
+    assert "Journal created" in output
+    path, journal = _only_journal(workspace)
+    assert path.name == f"{journal['trade_id']}-test.json"
+    assert journal["plan"]["strategy"] == "Breakdown"
+    assert journal["plan"]["risk"]["planned_position_size"] == 5
+    assert journal["execution"]["status"] == "planned"
+
+
+def test_plan_asks_for_missing_values_and_notes(workspace, answers):
+    _ready()
+    answers(
+        "not a number", "20000", "20020", "19950", "0.8",  # numbers, one retry
+        "Breakdown",  # strategy
+        "5m", "", "Bearish", "", "",  # market context
+        "First point", "Second point", "",  # observations
+        "", # hypothesis
+        "- Above 20020", "",  # invalidation
+    )  # fmt: skip
+
+    assert cli.main(["plan", "TEST", "--notes"]) == 0
+
+    _, journal = _only_journal(workspace)
+    assert journal["plan"]["entry"]["planned_price"] == 20000
+    assert journal["market_context"]["timeframe"] == "5m"
+    assert journal["market_context"]["market_condition"] is None
+    assert journal["analysis"]["observation"] == ["First point", "Second point"]
+    assert journal["analysis"]["hypothesis"] == []
+    assert journal["analysis"]["invalidation"] == ["Above 20020"]
+
+
+def test_matching_currency_does_not_ask_for_a_rate(workspace, answers, capsys):
+    assert cli.main(["setup", "--account-size", "10000", "--risk-percent", "1",
+                     "--currency", "EUR"]) == 0  # fmt: skip
+    assert cli.main(INSTRUMENT) == 0
+    args = ["plan", "TEST", "--entry", "20000", "--stop", "20020", "--target", "19950",
+            "--strategy", "Breakdown"]  # fmt: skip
+
+    assert cli.main(args) == 0
+
+    _, journal = _only_journal(workspace)
+    assert journal["calculation"]["quote_to_account_rate"] == 1
+
+
+def test_no_journal_flag_only_calculates(workspace, answers, capsys):
+    _ready()
+
+    assert cli.main([*PLAN, "--no-journal"]) == 0
+
+    assert "Position size: 5 contract(s)" in capsys.readouterr().out
+    assert not workspace.exists() or not list(workspace.iterdir())
+
+
+def test_zero_size_shows_warning_and_creates_no_journal(workspace, answers, capsys):
+    _ready()
+    args = ["plan", "TEST", "--entry", "20000", "--stop", "25000", "--target", "19000",
+            "--rate", "0.8"]  # fmt: skip
+
+    assert cli.main(args) == 0
+
+    output = capsys.readouterr().out
+    assert "One contract exceeds the configured risk limit" in output
+    assert "No journal created" in output
+    assert not workspace.exists() or not list(workspace.iterdir())
+
+
+def test_plan_without_account_explains_the_problem(workspace, answers, capsys):
+    assert cli.main(INSTRUMENT) == 0
+
+    assert cli.main(PLAN) == 1
+
+    assert "No account profile" in capsys.readouterr().err
+
+
+def test_plan_with_unknown_instrument_explains_the_problem(workspace, answers, capsys):
+    assert cli.main(["setup", "--account-size", "10000", "--risk-percent", "1",
+                     "--currency", "GBP"]) == 0  # fmt: skip
+
+    assert cli.main(PLAN) == 1
+
+    assert "No saved instrument named TEST" in capsys.readouterr().err
+
+
+def test_plan_rejects_bad_prices_without_a_journal(workspace, answers, capsys):
+    _ready()
+    args = ["plan", "TEST", "--entry", "20000", "--stop", "20000", "--target", "19950",
+            "--rate", "0.8"]  # fmt: skip
+
+    assert cli.main(args) == 1
+
+    assert "Stop cannot equal entry" in capsys.readouterr().err
+    assert not workspace.exists() or not list(workspace.iterdir())
+
+
+def test_close_with_prompts_updates_journal(workspace, answers, capsys):
+    _ready()
+    assert cli.main(PLAN) == 0
+    _, planned = _only_journal(workspace)
+    answers(
+        "20004", "19960", "5", "09:10", "09:40",  # prices, contracts and times
+        "",  # P&L not supplied, so calculate it
+        "Waited for confirmation", "- Exit was early", "",  # thoughts
+        "y",  # followed the plan
+    )  # fmt: skip
+
+    assert cli.main(["close"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Trade closed: win | net 168.00 GBP (calculated, estimate)" in output
+    _, journal = _only_journal(workspace)
+    date = planned["metadata"]["date"]
+    assert journal["execution"]["status"] == "closed"
+    assert journal["execution"]["opened_at"] == f"{date}T09:10Z"
+    assert journal["execution"]["closed_at"] == f"{date}T09:40Z"
+    assert journal["result"]["net_pnl"] == 168
+    assert journal["review"]["trader_notes"] == [
+        "Waited for confirmation",
+        "Exit was early",
+    ]
+    assert journal["review"]["followed_plan"] is True
+
+
+def test_close_asks_again_after_typos_and_keeps_notes(workspace, answers, capsys):
+    _ready()
+    assert cli.main(PLAN) == 0
+    answers(
+        "20004", "19960",
+        "1.5", "5",  # contracts: not whole, then correct
+        "9am", "09:10",  # opening time: unreadable, then correct
+        "09:00", "09:40",  # closing time: before opening, then correct
+        "abc", "-85.5",  # P&L: not a number, then correct
+        "Kept note", "",
+        "",
+    )  # fmt: skip
+
+    assert cli.main(["close"]) == 0
+
+    output = capsys.readouterr().out
+    assert "whole number" in output
+    assert "Could not read time" in output
+    assert "before opening" in output
+    assert "'abc' is not a number" in output
+    _, journal = _only_journal(workspace)
+    assert journal["execution"]["quantity"] == 5
+    assert journal["execution"]["closed_at"].endswith("T09:40Z")
+    assert journal["result"]["net_pnl"] == -85.5
+    assert journal["review"]["trader_notes"] == ["Kept note"]
+
+
+def test_close_rejects_bad_time_flag_before_asking_for_notes(workspace, answers, capsys):
+    _ready()
+    assert cli.main(PLAN) == 0
+    path, _ = _only_journal(workspace)
+    original = path.read_bytes()
+
+    code = cli.main(["close", "--entry", "20004", "--exit", "19960", "--quantity", "5",
+                     "--opened", "9am", "--closed", "09:40"])  # fmt: skip
+
+    assert code == 1
+    assert "Could not read time" in capsys.readouterr().err
+    assert path.read_bytes() == original
+
+
+def test_close_with_flags_and_platform_pnl(workspace, answers, capsys):
+    _ready()
+    assert cli.main(PLAN) == 0
+    _, planned = _only_journal(workspace)
+    answers("", "")  # no thoughts; follow-plan question skipped
+
+    code = cli.main(["close", planned["trade_id"], "--entry", "20004", "--exit", "20024",
+                     "--quantity", "5", "--opened", "09:10", "--closed", "09:40",
+                     "--pnl", "-85.5"])  # fmt: skip
+
+    assert code == 0
+    assert "net -85.50 GBP (from your platform)" in capsys.readouterr().out
+    _, journal = _only_journal(workspace)
+    assert journal["result"]["net_pnl"] == -85.5
+    assert journal["result"]["gross_pnl"] is None
+    assert journal["review"]["followed_plan"] is None
+
+
+def test_close_with_several_planned_trades_asks_which(workspace, answers, capsys):
+    _ready()
+    assert cli.main(PLAN) == 0
+    _, first = _only_journal(workspace)
+    # A second plan with a different trade ID, written by hand to avoid waiting a minute.
+    other_id = "260101-0000"
+    other = {**first, "trade_id": other_id}
+    (workspace / f"{other_id}-test.json").write_text(json.dumps(other), encoding="utf-8")
+    answers(other_id, "20004", "19960", "5", "09:10", "09:40", "", "", "")
+
+    assert cli.main(["close"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Planned trades:" in output
+    assert journals.load_journal(other_id)["execution"]["status"] == "closed"
+    assert journals.load_journal(first["trade_id"])["execution"]["status"] == "planned"
+
+
+def test_close_with_nothing_planned_explains_the_problem(workspace, answers, capsys):
+    assert cli.main(["close"]) == 1
+
+    assert "No planned trades" in capsys.readouterr().err
+
+
+def test_cancelling_a_close_leaves_the_journal_unchanged(workspace, answers, capsys):
+    _ready()
+    assert cli.main(PLAN) == 0
+    path, _ = _only_journal(workspace)
+    original = path.read_bytes()
+    answers("20004")  # then stdin ends
+
+    assert cli.main(["close"]) == 1
+
+    assert "Nothing was changed" in capsys.readouterr().err
+    assert path.read_bytes() == original
+
+
+def test_setup_updates_only_what_is_supplied_and_confirms(workspace, answers, capsys):
+    assert cli.main(["setup", "--account-size", "10000", "--risk-percent", "1",
+                     "--currency", "GBP"]) == 0  # fmt: skip
+
+    assert cli.main(["setup", "--account-size", "12000"]) == 0
+
+    assert "12,000.00 GBP | risk 1% | leverage 1" in capsys.readouterr().out
+
+
+def test_instrument_list(workspace, answers, capsys):
+    assert cli.main(["instrument", "list"]) == 0
+    assert "No instruments saved" in capsys.readouterr().out
+
+    assert cli.main(INSTRUMENT) == 0
+    assert cli.main(["instrument", "list"]) == 0
+    assert "TEST: Synthetic Index Future (EUR)" in capsys.readouterr().out

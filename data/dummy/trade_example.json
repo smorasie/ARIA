@@ -1,106 +1,133 @@
 {
-  "trade_id": "DUMMY-001",
-
+  "trade_id": "260105-0907",
   "metadata": {
-    "date": "2026-09-27",
-    "session": "UK",
+    "date": "2026-01-05",
+    "session": "Example morning session",
     "account_type": "paper"
   },
-
   "instrument": {
-    "symbol": "EURUSD",
-    "name": "Euro / US dollar",
-    "type": "forex",
-    "base_currency": "EUR",
-    "quote_currency": "USD",
+    "symbol": "TEST",
+    "name": "Synthetic Index Future",
+    "base_currency": null,
+    "quote_currency": "EUR",
     "account_currency": "GBP"
   },
-
   "market_context": {
-    "timeframe": "15m",
-    "market_condition": "trending",
-    "trend": "bullish",
-    "support": [
-      1.1720,
-      1.1700
-    ],
-    "resistance": [
-      1.1760,
-      1.1780
-    ]
+    "timeframe": "5m",
+    "market_condition": "Example: weak trend",
+    "trend": "Example: bearish",
+    "support": "Example: 19950 area",
+    "resistance": "Example: 20020 area",
+    "indicators": {
+      "vwap": 20010,
+      "ema_20": 20005,
+      "ema_200": 20030,
+      "rsi": 45
+    }
   },
-
   "analysis": {
-    "observation": "Price is trading above the short-term moving averages and holding above support.",
-    "hypothesis": "Price may continue higher toward the next resistance area.",
-    "invalidation": "A sustained move below the planned invalidation level would invalidate the setup."
+    "observation": ["Example observation."],
+    "hypothesis": ["Example hypothesis."],
+    "invalidation": ["Example invalidation."]
   },
-
   "plan": {
-    "strategy": "Long toward resistance",
-    "direction": "long",
-
+    "strategy": "Example breakdown",
+    "direction": "short",
     "entry": {
-      "planned_price": 1.1740,
-      "order_type": "market"
+      "planned_price": 20000,
+      "order_type": null
     },
-
     "stop": {
-      "price": 1.1710
+      "price": 20020
     },
-
     "target": {
-      "price": 1.1780
+      "price": 19950
     },
-
     "risk": {
       "account_size": 10000,
       "account_currency": "GBP",
-      "risk_percent": 1,
-      "max_risk_account_currency": 100.00,
-
-      "stop_distance": 0.0030,
-      "stop_distance_pips": 30,
-
-      "planned_position_size": null,
-      "planned_risk_quote_currency": null,
-      "planned_risk_account_currency": null,
-      "position_size_for_max_risk": null
+      "risk_percent": 1.0,
+      "max_risk_account_currency": 100.0,
+      "stop_distance": 20,
+      "stop_distance_pips": null,
+      "planned_position_size": 5,
+      "planned_risk_quote_currency": 120.0,
+      "planned_risk_account_currency": 96.0,
+      "position_size_for_max_risk": 5,
+      "stop_distance_ticks": 20
     },
-
     "reward": {
-      "target_distance": 0.0040,
-      "target_distance_pips": 40,
-
-      "reward_per_unit_quote_currency": null,
-      "potential_profit_quote_currency": null,
-      "potential_profit_account_currency": null,
-
-      "risk_reward_ratio": 1.33
+      "target_distance": 50,
+      "target_distance_pips": null,
+      "reward_per_unit_quote_currency": 48.0,
+      "potential_profit_quote_currency": 240.0,
+      "potential_profit_account_currency": 192.0,
+      "risk_reward_ratio": 2.0,
+      "target_distance_ticks": 50
     }
   },
-
   "execution": {
-    "status": "planned",
-    "actual_entry": null,
-    "quantity": null,
-    "slippage": null,
-    "actual_stop_distance": null,
+    "status": "closed",
+    "opened_at": "2026-01-05T09:10Z",
+    "closed_at": "2026-01-05T09:40Z",
+    "actual_entry": 20004,
+    "quantity": 5,
+    "slippage": -4,
+    "actual_stop_distance": 16,
     "actual_stop_distance_pips": null
   },
-
   "result": {
-    "exit_price": null,
-    "gross_pnl": null,
-    "fees": null,
-    "net_pnl": null,
-    "outcome": null
+    "exit_price": 19960,
+    "gross_pnl": 176.0,
+    "fees": 8.0,
+    "net_pnl": 168.0,
+    "outcome": "win"
   },
-
   "review": {
-    "followed_plan": null,
+    "followed_plan": true,
+    "trader_notes": ["Example note, kept exactly as the trader wrote it."],
     "mistakes": [],
-    "lesson": null,
-    "emotional_state": null
+    "lesson": ["Example lesson."],
+    "emotional_state": ["Example emotional state."]
+  },
+  "calculation": {
+    "instrument": "TEST",
+    "instrument_name": "Synthetic Index Future",
+    "exchange": "TESTX",
+    "quote_currency": "EUR",
+    "account_currency": "GBP",
+    "account_size_gbp": 10000,
+    "risk_percent": 1.0,
+    "max_risk_gbp": 100.0,
+    "entry": 20000,
+    "stop": 20020,
+    "target": 19950,
+    "direction": "short",
+    "contract_multiplier": 1,
+    "tick_size": 1,
+    "tick_value_quote": 1,
+    "quote_to_account_rate": 0.8,
+    "stop_distance_points": 20,
+    "stop_ticks": 20,
+    "reward_distance_points": 50,
+    "reward_ticks": 50,
+    "slippage_ticks_allowed": 2,
+    "commission_round_turn_quote": 2,
+    "risk_per_contract_quote": 24,
+    "risk_per_contract_gbp": 19.2,
+    "potential_reward_per_contract_quote": 48,
+    "potential_reward_per_contract_gbp": 38.4,
+    "risk_based_max_contracts": 5,
+    "initial_margin_quote": 500,
+    "initial_margin_per_contract_gbp": 400.0,
+    "max_margin_fraction": 0.5,
+    "margin_budget_gbp": 5000.0,
+    "margin_based_max_contracts": 12,
+    "contracts": 5,
+    "can_trade_one_contract": true,
+    "planned_risk_gbp": 96.0,
+    "planned_margin_gbp": 2000.0,
+    "risk_reward_ratio": 2.0,
+    "warning": null
   }
 }
