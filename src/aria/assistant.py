@@ -177,6 +177,27 @@ def saved_details_update(text: str) -> dict:
     return update
 
 
+def _result_reply(result_text: str) -> str | None:
+    """Return Python's reply for sizing and closing results, whose figures are printed.
+
+    The model doesn't comment on these, so it can't misstate a figure or turn a
+    calculation into advice such as "you should short".
+    """
+    try:
+        result = json.loads(result_text)
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or not result.get("shown_to_user"):
+        return None
+    if result.get("outcome"):
+        return "That's in your journal now."
+    if result.get("journal"):
+        return f"That's the size for your plan, saved as {result['journal']}. The decision is yours."
+    if result.get("declined"):
+        return "OK, I didn't create a journal."
+    return "That's the calculation. Nothing was saved."
+
+
 def is_decision_question(text: str) -> bool:
     """Return whether the user is asking ARIA to make a trading decision."""
     return bool(_DECISION_PATTERN.search(text))
@@ -300,7 +321,7 @@ class Conversation:
             return "OK, I've left your details as they were."
         return f"I couldn't save that: {result.get('error')}"
 
-    def _record_closed_trade(self, text: str) -> None:
+    def _record_closed_trade(self, text: str) -> str | None:
         """Extract closing details with forced JSON; notes come straight from the user."""
         message = self.client.chat(
             [
@@ -313,9 +334,9 @@ class Conversation:
         try:
             fields = json.loads(message.get("content") or "")
         except ValueError:
-            return
+            return None
         if not isinstance(fields, dict):
-            return
+            return None
         arguments = {key: value for key, value in fields.items() if value is not None}
         arguments.pop("notes", None)
         arguments["notes"] = bullet_notes(text)
@@ -332,6 +353,7 @@ class Conversation:
         self.messages.append(
             {"role": "tool", "tool_name": "close_trade", "content": result}
         )
+        return result
 
     def send(self, text: str) -> str:
         """Send the user's message, run any requested tools and return ARIA's reply."""
@@ -347,7 +369,9 @@ class Conversation:
             self.messages.append({"role": "assistant", "content": reply})
             return reply
         if looks_like_closed_trade(text):
-            self._record_closed_trade(text)
+            if reply := _result_reply(self._record_closed_trade(text) or ""):
+                self.messages.append({"role": "assistant", "content": reply})
+                return reply
         for _ in range(MAX_TOOL_ROUNDS):
             message = self.client.chat(self.messages, TOOL_SCHEMAS)
             calls = extract_tool_calls(message)
@@ -365,11 +389,16 @@ class Conversation:
                     ],
                 }
             )
+            fixed_reply = None
             for call in calls:
                 result = self.runner.run(call["name"], call["arguments"])
                 self.messages.append(
                     {"role": "tool", "tool_name": call["name"], "content": result}
                 )
+                fixed_reply = _result_reply(result) or fixed_reply
+            if fixed_reply:
+                self.messages.append({"role": "assistant", "content": fixed_reply})
+                return fixed_reply
         return "Sorry, I got stuck on that one. Could you try saying it another way?"
 
 
