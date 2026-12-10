@@ -1,7 +1,7 @@
 # ARIA project phases
 
 - **Finished:** Phase 0 — Foundation
-- **Current:** Phase 1 — Trade planning in the terminal (forex is the last task)
+- **Current:** Phase 4 — Conversation and terminal experience
 - **Next task:** 1.8 Forex in the terminal and journal
 
 ## Open questions
@@ -99,15 +99,15 @@ in `data/user/` are the journal; the database holds the account and instruments.
 
 ## Phase 4 — Conversation and terminal experience
 
-**Goal:** the user talks to ARIA naturally, and it looks good. The design is still
-to be discussed.
+**Goal:** the user talks to ARIA naturally, and it looks good. The first version of the
+app is built, and its design will be developed further.
 
 | | Task |
 |---|---|
 | ✅ | 4.1 Plain-English chat through Ollama: run `aria` |
 | ✅ | 4.2 Choose the best Ollama model for conversation: `qwen3:8b` for now, may be upgraded later |
-| ⬜ | 4.3 Agree the look |
-| ⬜ | 4.4 Build the interface over the features from Phases 1–3 |
+| ✅ | 4.3 First look: black with red accents, and the logo from the concept art |
+| ✅ | 4.4 First version of the app: setup window, account and results panel, and separate chats |
 | ⬜ | 4.5 Polish closing notes with the local model, keeping the originals |
 
 ## ⬜ Phase 5 — AI analysis with Claude Code and Codex

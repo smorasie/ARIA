@@ -10,13 +10,16 @@ The model is treated as an unreliable messenger:
 
 import json
 import re
+from pathlib import Path
 
 from aria import account_repository as accounts
 from aria import analysis
+from aria import console
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
 from aria import prompts
+from aria.paths import PROJECT_ROOT
 from aria.position_calculator import position_calculator
 
 _NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?|\.\d+")
@@ -157,6 +160,11 @@ def _normalized_text(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def _shown_path(path: Path) -> Path:
+    """Shorten a path inside the project; the full path wraps badly in a chat."""
+    return path.relative_to(PROJECT_ROOT) if path.is_relative_to(PROJECT_ROOT) else path
+
+
 class ToolRunner:
     """Run tool requests, checking them against what the user has said."""
 
@@ -176,6 +184,21 @@ class ToolRunner:
         for match in _TIME_PATTERN.findall(text):
             hours, minutes = match.split(":")
             self._user_times.add(f"{int(hours):02d}:{minutes}")
+
+    def stated(self) -> dict:
+        """Return what the user has stated, in a form that can be saved with a chat."""
+        return {
+            "text": self._user_text,
+            "numbers": sorted(self._user_numbers),
+            "plan_numbers": sorted(self._plan_numbers),
+            "times": sorted(self._user_times),
+        }
+
+    def restore_stated(self, stated: dict) -> None:
+        self._user_text = [str(text) for text in stated.get("text", [])]
+        self._user_numbers = set(stated.get("numbers", []))
+        self._plan_numbers = set(stated.get("plan_numbers", []))
+        self._user_times = set(stated.get("times", []))
 
     def _stated_number(self, name: str, value):
         """Return a number the user stated; refuse anything the model made up."""
@@ -299,7 +322,7 @@ class ToolRunner:
             instrument,
             {"entry": entry, "stop": stop, "target": target, "quote_to_account_rate": rate},
         )
-        print(f"\n{summary}\n")
+        console.show(f"\n{summary}\n")
 
         result = {
             "shown_to_user": True,
@@ -314,7 +337,7 @@ class ToolRunner:
             result["declined"] = "The user chose not to create a journal."
             return result
         path = journals.create_journal(data, strategy=strategy)
-        print(f"Journal created: {path}")
+        console.show(f"Journal created: {_shown_path(path)}")
         self._plan_numbers.clear()
         result["journal"] = path.name
         result["trade_id"] = path.name[:11]
@@ -354,7 +377,7 @@ class ToolRunner:
         cleaned_notes = self._stated_notes(notes)
 
         currency = journal["instrument"]["account_currency"]
-        print(
+        console.show(
             f"\nClosing {trade_id} ({journal['instrument']['symbol']} "
             f"{journal['plan']['direction']}):\n"
             f"  Opened {opened_at:%H:%M} UTC at {opening_price}\n"
@@ -362,9 +385,9 @@ class ToolRunner:
             f"  Contracts: {contracts}"
         )
         if realised_pnl is not None:
-            print(f"  Platform P&L: {realised_pnl:.2f} {currency}")
+            console.show(f"  Platform P&L: {realised_pnl:.2f} {currency}")
         for note in cleaned_notes:
-            print(f"  - {note}")
+            console.show(f"  - {note}")
         if not cleaned_notes:
             cleaned_notes = prompts.ask_bullets("Final thoughts")
         rate = None
@@ -387,7 +410,7 @@ class ToolRunner:
         self._plan_numbers.clear()
         outcome = closed["result"]
         source = "from your platform" if realised_pnl is not None else "calculated, estimate"
-        print(
+        console.show(
             f"Trade closed: {outcome['outcome']} | net {outcome['net_pnl']:.2f} "
             f"{currency} ({source})"
         )
@@ -406,14 +429,14 @@ class ToolRunner:
             trade_id = planned[0]["trade_id"]
         journal = journals.load_journal(trade_id)
         notes = self._stated_notes([reason] if reason else [])
-        print(
+        console.show(
             f"\nPlan {trade_id}: {journal['instrument']['symbol']} "
             f"{journal['plan']['direction']}, {journal['plan']['strategy'] or 'no strategy given'}"
         )
         if not prompts.confirm("Mark this plan as not taken?"):
             return {"declined": "The user chose not to change it."}
         journals.mark_not_taken(trade_id, notes[0] if notes else None)
-        print(f"Plan {trade_id} marked as not taken.")
+        console.show(f"Plan {trade_id} marked as not taken.")
         return {"shown_to_user": True, "not_taken": trade_id}
 
     def _tool_show_performance(self, period=None) -> dict:
@@ -423,7 +446,7 @@ class ToolRunner:
             analysis.period_from_text(period),
             home_currency=account["account_currency"] if account else None,
         )
-        print(f"\n{report}\n")
+        console.show(f"\n{report}\n")
         return {"shown_to_user": True, "report": True, "trades": count}
 
     def _tool_get_journal(self, trade_id) -> dict:
@@ -433,7 +456,7 @@ class ToolRunner:
         rate = self._stated_number("rate", rate)
         account = accounts.validate_account()
         saved = rates.save_rate(currency, account["account_currency"], rate)
-        print(
+        console.show(
             f"Saved 1 {saved['currency']} = {saved['home_per_unit']:g} "
             f"{saved['home_currency']}."
         )
@@ -456,10 +479,10 @@ class ToolRunner:
             "Home currency": home_currency and str(home_currency).upper(),
             "Name": user_name,
         }
-        print()
+        console.show()
         for label, value in changes.items():
             if value is not None:
-                print(f"  {label}: {value}")
+                console.show(f"  {label}: {value}")
         if not prompts.confirm("Save this?"):
             return {"declined": "The user chose not to save this."}
         fraction = None if risk is None else risk / 100
@@ -481,7 +504,7 @@ class ToolRunner:
             # Stating the account size counts as confirming it for the weekly reminder.
             if size is not None:
                 accounts.confirm_account()
-        print("Account saved.")
+        console.show("Account saved.")
         return {"saved": True}
 
     def _tool_save_instrument(
@@ -505,7 +528,7 @@ class ToolRunner:
         if slippage_ticks:
             slippage_ticks = self._stated_number("slippage_ticks", slippage_ticks)
         home = account["account_currency"]
-        print(
+        console.show(
             f"\n{str(symbol).upper()}: {name}, priced in {str(quote_currency).upper()}\n"
             f"  Multiplier {contract_multiplier}, tick size {tick_size}\n"
             f"  Margin {margin} {home} per contract, commission {commission}, "
@@ -525,5 +548,5 @@ class ToolRunner:
             slippage_ticks=slippage_ticks,
             exchange=exchange,
         )
-        print(f"Saved {saved['symbol']}.")
+        console.show(f"Saved {saved['symbol']}.")
         return {"saved": True}

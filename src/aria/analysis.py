@@ -199,6 +199,27 @@ def summarize(trades: list[Trade]) -> Summary:
     )
 
 
+@dataclass(frozen=True)
+class Overview:
+    """The main figures for all closed trades in the home currency."""
+
+    summary: Summary | None
+    recent: list[float]  # net results, oldest first
+    other_currencies: int
+    account_types: list[str]
+
+
+def overview(data: JournalData, home_currency: str, recent: int = 10) -> Overview:
+    trades = [trade for trade in data.trades if trade.currency == home_currency]
+    trades.sort(key=lambda trade: trade.trade_id)
+    return Overview(
+        summary=summarize(trades) if trades else None,
+        recent=[trade.net_pnl for trade in trades[-recent:]],
+        other_currencies=len(data.trades) - len(trades),
+        account_types=sorted({trade.account_type for trade in trades}),
+    )
+
+
 def hour_label(trade: Trade) -> str:
     if trade.opened_at is None:
         return "Time unknown"

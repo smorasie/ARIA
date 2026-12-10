@@ -277,7 +277,15 @@ def _stats(args) -> int:
     return 0
 
 
+def _in_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def _chat(args) -> int:
+    if _in_terminal() and not getattr(args, "plain", False):
+        from aria.tui.app import run_app  # imported here so commands start quickly
+
+        return run_app(getattr(args, "model", None))
     account = accounts.retrieve_active_account()
     if account is None:
         prompts.first_run_setup()
@@ -294,8 +302,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.set_defaults(handler=_chat)
     commands = parser.add_subparsers(dest="command")
 
-    chat = commands.add_parser("chat", help="talk to ARIA in plain English (the default)")
+    chat = commands.add_parser("chat", help="open ARIA and talk in plain English (the default)")
     chat.add_argument("--model", help="Ollama model; defaults to ARIA_MODEL")
+    chat.add_argument("--plain", action="store_true", help="simple text chat, without the app")
     chat.set_defaults(handler=_chat)
 
     setup = commands.add_parser("setup", help="create or update your account profile")
