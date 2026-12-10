@@ -380,12 +380,16 @@ class ToolRunner:
                 "error": "A new account needs its size, risk percent and home currency. "
                 "Ask the user for what is missing."
             }
-        print(
-            f"\nAccount: size {size if size is not None else 'unchanged'}, "
-            f"risk {risk if risk is not None else 'unchanged'}%, "
-            f"home currency {home_currency or 'unchanged'}, "
-            f"name {user_name or 'unchanged'}"
-        )
+        changes = {
+            "Account size": size,
+            "Risk per trade": None if risk is None else f"{risk}%",
+            "Home currency": home_currency and str(home_currency).upper(),
+            "Name": user_name,
+        }
+        print()
+        for label, value in changes.items():
+            if value is not None:
+                print(f"  {label}: {value}")
         if not prompts.confirm("Save this?"):
             return {"declined": "The user chose not to save this."}
         fraction = None if risk is None else risk / 100

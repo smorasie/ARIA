@@ -8,7 +8,6 @@
 
 - **Commission:** how fees should be handled is still to be decided. For now each
   instrument keeps its saved value.
-- **Forex pairs:** confirm how both currencies are used before task 1.8 starts.
 
 Status key: ✅ done · 👉 next · ⬜ not started
 
@@ -36,13 +35,15 @@ These apply to every phase.
 3. **Python does the maths.** Position sizes, risk and statistics come from
    deterministic, tested code. AI interprets those results and does not
    calculate them.
-4. **The model only talks.** It can't invent figures: Python refuses numbers the user
+4. **ARIA stays in its folder.** It only runs inside the project, keeps its data in
+   `data/user/`, and only connects to Ollama on this machine.
+5. **The model only talks.** It can't invent figures: Python refuses numbers the user
    did not state, asks for exchange rates directly, prints results itself and asks
    before saving anything.
-5. **ARIA is local first.** Personal data stays on this machine and out of this
+6. **ARIA is local first.** Personal data stays on this machine and out of this
    public repository. Ollama runs locally. Data is only sent to an outside AI tool
    when the user chooses to.
-6. **ARIA runs in the terminal.**
+7. **ARIA runs in the terminal.**
 
 ## ✅ Phase 0 — Foundation
 
@@ -67,8 +68,8 @@ The core is done. The remaining tasks can wait until they are needed.
 | ✅ | 1.4 Account setup and home currency: `aria setup` |
 | ✅ | 1.5 Exchange rates entered by the user, asked for again after 12 hours: `aria rate` |
 | ✅ | 1.6 Margin saved in the home currency |
-| ⬜ | 1.7 Reminder to reconfirm account values |
-| ⬜ | 1.8 Forex in the terminal and journal, asking for the rates of both currencies |
+| ✅ | 1.7 First-run setup, remembered details and a weekly account size reminder |
+| ⬜ | 1.8 Forex in the terminal and journal, asking for each currency's rate to the home currency, with earnings in the home currency |
 
 ## 👉 Phase 2 — Trade journal
 
