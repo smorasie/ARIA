@@ -115,6 +115,54 @@ def test_request_inside_sentences_actually_runs_and_is_not_shown(workspace, answ
     assert _results(model)[0]["account"] is None
 
 
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Your new account size is 7500 GBP.",
+        "Done, I've updated that for you.",
+        "I've noted your balance.",
+        "All saved!",
+        "Your account size is now £7500.",
+    ],
+)
+def test_false_claim_of_saving_is_corrected_by_python(ready, claim):
+    # Real replies from qwen2.5-coder:7b claimed this without saving anything.
+    model = ScriptedModel(_say(claim))
+
+    reply = assistant.Conversation(model).send("funds are around 7500 these days")
+
+    assert reply.startswith(claim)
+    assert reply.endswith(assistant.NOT_SAVED_NOTE)
+    assert accounts.retrieve_active_account()["account_size"] == 10_000
+
+
+def test_true_claim_of_saving_gets_no_correction(ready, answers):
+    answers("y")
+    model = ScriptedModel(
+        _call("setup_account", account_size=7500), _say("Updated your balance.")
+    )
+
+    reply = assistant.Conversation(model).send("funds are around 7500 these days")
+
+    assert reply == "Updated your balance."
+    assert accounts.retrieve_active_account()["account_size"] == 7500
+
+
+def test_failed_tool_followed_by_a_claim_is_corrected(ready):
+    # The tool refused an amount the user never said, so nothing changed.
+    model = ScriptedModel(_call("setup_account", account_size=9999), _say("Updated!"))
+
+    reply = assistant.Conversation(model).send("I withdrew some")
+
+    assert reply.endswith(assistant.NOT_SAVED_NOTE)
+
+
+def test_ordinary_reply_gets_no_correction(ready):
+    model = ScriptedModel(_say("Sorry to hear that. Take a break."))
+
+    assert assistant.Conversation(model).send("rough morning") == "Sorry to hear that. Take a break."
+
+
 def test_plain_conversation_uses_no_tools(workspace):
     model = ScriptedModel(_say("Hello! How can I help?"))
 
@@ -153,6 +201,69 @@ def test_invented_price_is_refused_and_nothing_is_created(ready, answers):
     assert "has not said target" in _results(model)[0]["error"]
     assert not ready.exists() or not list(ready.iterdir())
     assert rates.get_rate("EUR", "GBP") is None
+
+
+def test_new_plan_cannot_reuse_the_saved_plans_stop_and_target(ready, answers):
+    # qwen3:8b did this on every run when asked for "a short at 20000" with no stop.
+    answers("0.8", "y")
+    model = ScriptedModel(
+        _call("plan_trade", **PLAN_ARGS),
+        _call("plan_trade", **PLAN_ARGS),
+        _say("What stop and target?"),
+    )
+    conversation = assistant.Conversation(model)
+    conversation.send(PLAN_TEXT)
+
+    reply = conversation.send("size me a short on TEST at 20000 please")
+
+    assert reply == "What stop and target?"
+    assert "earlier trade" in _results(model)[-1]["error"]
+    assert len(list(ready.glob("*.json"))) == 1
+
+
+def test_new_plan_works_when_the_prices_are_stated_again(ready, answers):
+    answers("0.8", "y")
+    model = ScriptedModel(
+        _call("plan_trade", **PLAN_ARGS),
+        _call("plan_trade", what_if=True, **PLAN_ARGS),
+    )
+    conversation = assistant.Conversation(model)
+    conversation.send(PLAN_TEXT)
+
+    conversation.send(PLAN_TEXT)
+
+    assert "contracts" in conversation.messages[-2]["content"]
+
+
+def test_what_if_prices_can_still_be_saved_afterwards(ready, answers):
+    answers("0.8", "y")
+    model = ScriptedModel(
+        _call("plan_trade", what_if=True, **PLAN_ARGS),
+        _call("plan_trade", **PLAN_ARGS),
+    )
+    conversation = assistant.Conversation(model)
+    conversation.send(PLAN_TEXT)
+
+    conversation.send("ok, journal that one")
+
+    assert len(list(ready.glob("*.json"))) == 1
+
+
+def test_closed_trade_prices_cannot_start_a_new_plan(ready, answers):
+    _planned(ready, answers)
+    runner = ToolRunner()
+    runner.record_user_message(CLOSE_TEXT)
+    answers("y")
+    closed = json.loads(
+        runner.run("close_trade", {**CLOSE_ARGS, "notes": ["Waited for confirmation"]})
+    )
+    assert closed["outcome"]
+
+    refused = runner.run(
+        "plan_trade", {"symbol": "TEST", "entry": 20004, "stop": 20010, "target": 19960}
+    )
+
+    assert "earlier trade" in refused
 
 
 def test_declining_the_journal_creates_no_file(ready, answers):
@@ -498,6 +609,7 @@ def test_client_sends_model_and_tools_and_reads_reply(fake_ollama):
     assert reply == {"content": "Hello"}
     assert fake_ollama["request"]["model"] == "some-model"
     assert fake_ollama["request"]["stream"] is False
+    assert fake_ollama["request"]["think"] is False
     assert fake_ollama["request"]["tools"] == assistant.TOOL_SCHEMAS
     assert "format" not in fake_ollama["request"]
 

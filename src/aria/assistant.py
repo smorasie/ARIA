@@ -13,7 +13,7 @@ from aria.tools import TOOL_SCHEMAS, ToolRunner
 
 # Only ever the Ollama service on this machine, so conversations stay local.
 OLLAMA_URL = "http://localhost:11434"
-DEFAULT_MODEL = "qwen2.5-coder:7b"
+DEFAULT_MODEL = "qwen3:8b"
 MAX_TOOL_ROUNDS = 6
 REQUEST_TIMEOUT_SECONDS = 300
 
@@ -33,6 +33,7 @@ plain English.
 repeat or recalculate them; add a brief comment at most.
 - If a tool returns an error, explain it simply or ask for what is needed.
 - Never work out statistics yourself. Use show_performance.
+- If a journal field is empty or null, say it was not recorded. Never fill the gap.
 - For general conversation, just reply normally. Do not use a tool.
 
 Using tools:
@@ -81,9 +82,10 @@ def _system_prompt() -> str:
         name = account.get("user_name") or "not given"
         profile = (
             "You already know this about the user, so never ask for it again unless they "
-            f"want to change it. Name: {name}. Home currency: {account['account_currency']}. "
-            f"Account size: {account['account_size']}. "
-            f"Risk per trade: {account['risk_fraction'] * 100:g}%. "
+            f"want to change it. The user's name: {name} (your own name is ARIA). "
+            f"Their home currency: {account['account_currency']}. "
+            f"Their account size: {account['account_size']}. "
+            f"Their risk per trade: {account['risk_fraction'] * 100:g}%. "
             "If they say any of these changed, use setup_account."
         )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
@@ -146,6 +148,12 @@ _SIZE_UPDATE = re.compile(
     r"[£$€]?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\s*[kK%])",
     re.IGNORECASE,
 )
+_MOVED_MONEY_UPDATE = re.compile(
+    r"\b(?:withdr[ae]w\w*|deposit\w*|took out|paid in|topped up|cashed out)\b.*?"
+    r"\b(?:sitting at|now at|left with|down to|up to|back to|leaves me with|i have)\s*"
+    r"[£$€]?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\s*[kK%])",
+    re.IGNORECASE | re.DOTALL,
+)
 _RISK_UPDATE = re.compile(
     r"\b(?:risk|risking)(?: per trade| is| now| to| at| =|:)*\s*"
     r"(\d+(?:\.\d+)?)\s*(?:%|percent|per cent)",
@@ -167,7 +175,7 @@ def saved_details_update(text: str) -> dict:
     if stripped.endswith("?") or _QUESTION_START.match(stripped):
         return {}
     update = {}
-    if match := _SIZE_UPDATE.search(stripped):
+    if match := _SIZE_UPDATE.search(stripped) or _MOVED_MONEY_UPDATE.search(stripped):
         update["account_size"] = match.group(1).replace(",", "")
     if match := _RISK_UPDATE.search(stripped):
         update["risk_percent"] = match.group(1)
@@ -192,6 +200,25 @@ _REPORT_PATTERN = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _TRADE_ID_PATTERN = re.compile(r"\b\d{6}-\d{4}\b")
+_SAVE_CLAIM_PATTERN = re.compile(
+    r"\b(?:saved|updated|recorded|logged|remembered|i'?ve (?:set|changed|noted)"
+    r"|i have (?:set|changed|noted)|your new (?:account|balance|risk|size|home|name)"
+    r"|your (?:account|balance|risk|home|name)\b[^.!?\n]*\bis now)\b",
+    re.IGNORECASE,
+)
+NOT_SAVED_NOTE = (
+    "(Please note: nothing was saved just now. To change your account size, you can say "
+    "something like \"my account is 8500 now\".)"
+)
+_SAVED_RESULT_KEYS = ("saved", "journal", "outcome", "not_taken")
+
+
+def _tool_saved_something(result_text: str) -> bool:
+    try:
+        result = json.loads(result_text)
+    except ValueError:
+        return False
+    return isinstance(result, dict) and any(result.get(key) for key in _SAVED_RESULT_KEYS)
 
 
 def is_not_taken_statement(text: str) -> bool:
@@ -267,6 +294,8 @@ class OllamaClient:
             "messages": messages,
             "tools": tools,
             "stream": False,
+            # Thinking made replies about four times slower with the same tool calls.
+            "think": False,
             "options": {"temperature": 0, "num_ctx": 8192},
         }
         if response_format is not None:
@@ -433,12 +462,16 @@ class Conversation:
             if reply := _result_reply(self._record_closed_trade(text) or ""):
                 self.messages.append({"role": "assistant", "content": reply})
                 return reply
+        saved_this_turn = False
         for _ in range(MAX_TOOL_ROUNDS):
             message = self.client.chat(self.messages, TOOL_SCHEMAS)
             calls = extract_tool_calls(message)
             if not calls:
                 reply = (message.get("content") or "").strip()
                 self.messages.append({"role": "assistant", "content": reply})
+                # A model can claim a change it never made, so check before showing it.
+                if not saved_this_turn and _SAVE_CLAIM_PATTERN.search(reply):
+                    reply = f"{reply}\n\n{NOT_SAVED_NOTE}"
                 return reply
             self.messages.append(
                 {
@@ -456,6 +489,7 @@ class Conversation:
                 self.messages.append(
                     {"role": "tool", "tool_name": call["name"], "content": result}
                 )
+                saved_this_turn = saved_this_turn or _tool_saved_something(result)
                 fixed_reply = _result_reply(result) or fixed_reply
             if fixed_reply:
                 self.messages.append({"role": "assistant", "content": fixed_reply})

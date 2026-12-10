@@ -118,7 +118,7 @@ def test_large_account_size_reaches_the_model_exactly(workspace):
 
     assistant.Conversation(model).send("hello")
 
-    assert "Account size: 1234567." in model.seen[0][0]["content"]
+    assert "account size: 1234567." in model.seen[0][0]["content"]
 
 
 def test_second_run_asks_nothing_and_details_reach_the_model(workspace, answers, capsys):
@@ -133,9 +133,9 @@ def test_second_run_asks_nothing_and_details_reach_the_model(workspace, answers,
     model = EchoModel({"content": "Hi"})
     assistant.Conversation(model).send("hello")
     system = model.seen[0][0]["content"]
-    assert "Name: Sam" in system
-    assert "Home currency: GBP" in system
-    assert "Account size: 10000" in system
+    assert "The user's name: Sam" in system
+    assert "home currency: GBP" in system
+    assert "account size: 10000" in system
 
 
 def test_commands_without_an_account_point_to_setup(workspace, answers, capsys):
@@ -172,7 +172,7 @@ def test_chat_really_saves_a_new_account_size_without_the_model(workspace, answe
     # The next message tells the model the new size.
     model.replies.append({"content": "OK"})
     conversation.send("thanks")
-    assert "Account size: 12500" in model.seen[-1][0]["content"]
+    assert "account size: 12500" in model.seen[-1][0]["content"]
 
 
 def test_declining_an_update_changes_nothing(workspace, answers):
@@ -203,6 +203,9 @@ def test_invalid_update_is_reported_honestly(workspace, answers):
         ("My balance is £8750.50", {"account_size": "8750.50"}),
         ("update my account to 9100", {"account_size": "9100"}),
         ("my account has gone to 9200", {"account_size": "9200"}),
+        ("I withdrew some money, so I'm sitting at 7500 now", {"account_size": "7500"}),
+        ("deposited 500, I have 9,500 now", {"account_size": "9500"}),
+        ("took out 1000 which leaves me with 6000", {"account_size": "6000"}),
         ("I'm risking 2 percent now", {"risk_percent": "2"}),
         ("change my risk to 0.5%", {"risk_percent": "0.5"}),
         ("change my home currency to EUR", {"home_currency": "EUR"}),
@@ -225,6 +228,8 @@ def test_statements_that_update_saved_details(text, expected):
         "is my account 9000",
         "what if my account is 9000",
         "my account lost 200 today",
+        "I'm sitting at 20000 on TEST, waiting for a break",
+        "I withdrew 500 yesterday",
         "my account is 12k",
         "Thinking of shorting TEST at 20000, stop 20020, target 19950",
         "closed it at 19960 at 09:40, I risked too much",

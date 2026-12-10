@@ -1,8 +1,8 @@
 # ARIA project phases
 
 - **Finished:** Phase 0 — Foundation
-- **Current:** Phase 3 — Performance analysis
-- **Next task:** Keep journaling; 3.6 needs more trades before a best strategy can be named
+- **Current:** Phase 1 — Trade planning in the terminal (forex is the last task)
+- **Next task:** 1.8 Forex in the terminal and journal
 
 ## Open questions
 
@@ -69,7 +69,7 @@ The core is done. The remaining tasks can wait until they are needed.
 | ✅ | 1.5 Exchange rates entered by the user, asked for again after 12 hours: `aria rate` |
 | ✅ | 1.6 Margin saved in the home currency |
 | ✅ | 1.7 First-run setup, remembered details and a weekly account size reminder |
-| ⬜ | 1.8 Forex in the terminal and journal, asking for each currency's rate to the home currency, with earnings in the home currency |
+| 👉 | 1.8 Forex in the terminal and journal, asking for each currency's rate to the home currency, with earnings in the home currency |
 
 ## Phase 2 — Trade journal
 
@@ -105,7 +105,7 @@ to be discussed.
 | | Task |
 |---|---|
 | ✅ | 4.1 Plain-English chat through Ollama: run `aria` |
-| ⬜ | 4.2 Choose the best Ollama model for conversation |
+| ✅ | 4.2 Choose the best Ollama model for conversation: `qwen3:8b` for now, may be upgraded later |
 | ⬜ | 4.3 Agree the look |
 | ⬜ | 4.4 Build the interface over the features from Phases 1–3 |
 | ⬜ | 4.5 Polish closing notes with the local model, keeping the originals |
