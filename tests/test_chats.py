@@ -22,6 +22,14 @@ def test_chat_survives_saving_and_loading():
     assert problems == []
 
 
+def test_chats_made_in_the_same_second_keep_their_order():
+    titles = [f"Chat {number}" for number in range(20)]
+    for title in titles:
+        chats.create_chat(title)
+
+    assert [chat.title for chat in chats.load_chats()[0]] == titles
+
+
 @pytest.mark.parametrize("title", ["", "   ", "x" * 41])
 def test_bad_names_are_refused(title):
     with pytest.raises(ValueError):
