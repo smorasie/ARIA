@@ -1,0 +1,317 @@
+"""Plain-English chat with ARIA through a local Ollama model."""
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+from aria.tools import TOOL_SCHEMAS, ToolRunner
+
+OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+DEFAULT_MODEL = "qwen2.5-coder:7b"
+MAX_TOOL_ROUNDS = 6
+REQUEST_TIMEOUT_SECONDS = 300
+
+SYSTEM_PROMPT = """You are ARIA, a friendly trading journal and analysis assistant. \
+You talk with the user in plain, natural English, like a colleague. Keep replies short.
+
+Rules:
+- You never trade. You cannot place, change or cancel orders, and you never tell the \
+user to open or close a position. The decision is always theirs.
+- You never do trading calculations yourself. Use the tools. Python does the maths.
+- Use a tool when the user wants to size a position, set up their account, save an \
+instrument, record a closed trade, or look at a journal.
+- Never guess a price, time, amount or size. If something is missing, ask for it in \
+plain English.
+- Never ask for exchange rates. The tools ask the user directly when one is needed.
+- When a tool result says shown_to_user, the user has already seen the figures. Do not \
+repeat or recalculate them; add a brief comment at most.
+- If a tool returns an error, explain it simply or ask for what is needed.
+- Statistics such as expectancy are not available yet. Say so instead of estimating.
+- For general conversation, just reply normally. Do not use a tool.
+
+Using tools:
+- Read the whole message carefully. If it already contains the details a tool needs, \
+use the tool straight away. Never ask for something the user has already told you.
+- To use a tool, reply with only this JSON and no other words: \
+{{"name": "tool_name", "arguments": {{...}}}}
+- "shorting" or "long" describes the direction; the tool works it out from the prices.
+- Never ask for the contract multiplier or tick size when planning a trade.
+- Python shows the user the details and asks them to confirm before anything is saved. \
+So never read details back, never ask "is this correct?", and never say something is \
+saved or recorded unless a tool result says so.
+- When the user says they closed a trade and gives prices, times and contracts, use \
+close_trade immediately, with any bullet points they wrote as notes, word for word.
+
+Examples:
+User: my account is 5000 GBP and I risk 2 percent
+You: {{"name": "setup_account", "arguments": {{"account_size": 5000, "risk_percent": 2, \
+"home_currency": "GBP"}}}}
+User: add ABC, name Example Future, priced in USD, multiplier 5, tick 0.25, margin 900
+You: {{"name": "save_instrument", "arguments": {{"symbol": "ABC", "name": "Example \
+Future", "quote_currency": "USD", "contract_multiplier": 5, "tick_size": 0.25, \
+"margin": 900}}}}
+User: thinking of going short ABC at 100, stop 110, target 70. how many contracts?
+You: {{"name": "plan_trade", "arguments": {{"symbol": "ABC", "entry": 100, "stop": 110, \
+"target": 70}}}}
+User: what if I bought ABC at 100 with a stop at 90 and target 130, no journal
+You: {{"name": "plan_trade", "arguments": {{"symbol": "ABC", "entry": 100, "stop": 90, \
+"target": 130, "what_if": true}}}}
+User: closed it. in at 101 at 09:15, out at 95 at 09:50, 2 contracts. \
+- stayed patient - exited late
+You: {{"name": "close_trade", "arguments": {{"opening_price": 101, "closing_price": 95, \
+"contracts": 2, "opening_time": "09:15", "closing_time": "09:50", "notes": ["stayed \
+patient", "exited late"]}}}}
+These examples are only to show the format. Use the user's real details.
+
+The current UTC time is {now}."""
+
+
+DECISION_REPLY = (
+    "That decision is yours. I don't have live market data, so any opinion from me "
+    "wouldn't mean much. I can size a position or look through your journal if that "
+    "helps. A second opinion on your plans is coming in a later stage."
+)
+
+_DECISION_PATTERN = re.compile(
+    r"\b(should|shall) i\b.*\b(go|buy|sell|short|long|enter|open|close|exit|take|get)\b"
+    r"|\bi should (go|buy|sell|short|long|enter|open|close|exit|take|get)\b"
+    r"|\b(is|would) (it|this|that) (be )?(a )?(good|safe|smart|right)\b.*\b"
+    r"(buy|sell|short|long|enter|trade|entry)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_CLOSE_PATTERN = re.compile(
+    r"\b(closed|exited|got out|out at|stopped out|took profit)\b", re.IGNORECASE
+)
+_TIME_PATTERN = re.compile(r"\b\d{1,2}:\d{2}\b")
+_BULLET_PATTERN = re.compile(r"^\s*[-*•]\s+(.+?)\s*$", re.MULTILINE)
+
+_CLOSE_FIELDS = {
+    "type": "object",
+    "properties": {
+        "trade_id": {"type": ["string", "null"]},
+        "opening_price": {"type": "number"},
+        "closing_price": {"type": "number"},
+        "contracts": {"type": "integer"},
+        "opening_time": {"type": "string"},
+        "closing_time": {"type": "string"},
+        "realised_pnl": {"type": ["number", "null"]},
+    },
+    "required": [
+        "opening_price",
+        "closing_price",
+        "contracts",
+        "opening_time",
+        "closing_time",
+    ],
+}
+_CLOSE_INSTRUCTIONS = (
+    "Extract the closed trade's details from the user's message as JSON. Use only what "
+    "the message says. opening_price is where they got in and closing_price is where "
+    "they got out. Times are HH:MM. Use null for trade_id and realised_pnl unless stated."
+)
+
+
+def is_decision_question(text: str) -> bool:
+    """Return whether the user is asking ARIA to make a trading decision."""
+    return bool(_DECISION_PATTERN.search(text))
+
+
+def looks_like_closed_trade(text: str) -> bool:
+    """Return whether a message reports a closed trade with its times."""
+    return bool(_CLOSE_PATTERN.search(text)) and bool(_TIME_PATTERN.search(text))
+
+
+def bullet_notes(text: str) -> list[str]:
+    """Return the user's bullet points exactly as written."""
+    return _BULLET_PATTERN.findall(text)
+
+
+class OllamaError(RuntimeError):
+    """Raised when the local Ollama service cannot answer."""
+
+
+class OllamaClient:
+    """Minimal client for Ollama's local chat API."""
+
+    def __init__(self, model: str = DEFAULT_MODEL, url: str = OLLAMA_URL) -> None:
+        self.model = model
+        self.url = url.rstrip("/")
+
+    def chat(
+        self, messages: list[dict], tools: list[dict], response_format: dict | None = None
+    ) -> dict:
+        """Send messages; ``response_format`` forces JSON matching a schema."""
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "tools": tools,
+            "stream": False,
+            "options": {"temperature": 0, "num_ctx": 8192},
+        }
+        if response_format is not None:
+            payload["format"] = response_format
+        body = json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.url}/api/chat",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=REQUEST_TIMEOUT_SECONDS
+            ) as response:
+                return json.loads(response.read().decode("utf-8"))["message"]
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")
+            raise OllamaError(f"Ollama returned an error: {detail}") from None
+        except (urllib.error.URLError, TimeoutError) as error:
+            raise OllamaError(
+                f"Could not reach Ollama at {self.url}. Is it running? ({error})"
+            ) from None
+        except (KeyError, ValueError) as error:
+            raise OllamaError(f"Unexpected reply from Ollama: {error}") from None
+
+
+def _tool_names() -> set[str]:
+    return {schema["function"]["name"] for schema in TOOL_SCHEMAS}
+
+
+def extract_tool_calls(message: dict) -> list[dict]:
+    """Return requested tool calls as ``{"name", "arguments"}`` dictionaries.
+
+    Some models write the request as JSON in their text instead of using Ollama's
+    ``tool_calls`` field, often surrounded by sentences or a code block, so both forms
+    are accepted. In text, only JSON naming a real tool counts as a request.
+    """
+    calls = []
+    for call in message.get("tool_calls") or []:
+        function = call.get("function", {})
+        calls.append(
+            {"name": function.get("name"), "arguments": function.get("arguments") or {}}
+        )
+    if calls:
+        return calls
+    return _tool_calls_in_text(message.get("content") or "")
+
+
+def _tool_calls_in_text(text: str) -> list[dict]:
+    known = _tool_names()
+    decoder = json.JSONDecoder()
+    calls = []
+    position = 0
+    while (start := text.find("{", position)) != -1:
+        try:
+            item, end = decoder.raw_decode(text, start)
+        except ValueError:
+            position = start + 1
+            continue
+        position = end
+        if isinstance(item, dict) and item.get("name") in known:
+            arguments = item.get("arguments")
+            calls.append(
+                {
+                    "name": item["name"],
+                    "arguments": arguments if isinstance(arguments, dict) else {},
+                }
+            )
+    return calls
+
+
+class Conversation:
+    """One chat session: the message history and the tool loop."""
+
+    def __init__(self, client, runner: ToolRunner | None = None) -> None:
+        self.client = client
+        self.runner = runner or ToolRunner()
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+        self.messages = [{"role": "system", "content": SYSTEM_PROMPT.format(now=now)}]
+
+    def _record_closed_trade(self, text: str) -> None:
+        """Extract closing details with forced JSON; notes come straight from the user."""
+        message = self.client.chat(
+            [
+                {"role": "system", "content": _CLOSE_INSTRUCTIONS},
+                {"role": "user", "content": text},
+            ],
+            [],
+            response_format=_CLOSE_FIELDS,
+        )
+        try:
+            fields = json.loads(message.get("content") or "")
+        except ValueError:
+            return
+        if not isinstance(fields, dict):
+            return
+        arguments = {key: value for key, value in fields.items() if value is not None}
+        arguments.pop("notes", None)
+        arguments["notes"] = bullet_notes(text)
+        result = self.runner.run("close_trade", arguments)
+        self.messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"function": {"name": "close_trade", "arguments": arguments}}
+                ],
+            }
+        )
+        self.messages.append(
+            {"role": "tool", "tool_name": "close_trade", "content": result}
+        )
+
+    def send(self, text: str) -> str:
+        """Send the user's message, run any requested tools and return ARIA's reply."""
+        self.runner.record_user_message(text)
+        self.messages.append({"role": "user", "content": text})
+        if is_decision_question(text):
+            self.messages.append({"role": "assistant", "content": DECISION_REPLY})
+            return DECISION_REPLY
+        if looks_like_closed_trade(text):
+            self._record_closed_trade(text)
+        for _ in range(MAX_TOOL_ROUNDS):
+            message = self.client.chat(self.messages, TOOL_SCHEMAS)
+            calls = extract_tool_calls(message)
+            if not calls:
+                reply = (message.get("content") or "").strip()
+                self.messages.append({"role": "assistant", "content": reply})
+                return reply
+            self.messages.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"function": {"name": c["name"], "arguments": c["arguments"]}}
+                        for c in calls
+                    ],
+                }
+            )
+            for call in calls:
+                result = self.runner.run(call["name"], call["arguments"])
+                self.messages.append(
+                    {"role": "tool", "tool_name": call["name"], "content": result}
+                )
+        return "Sorry, I got stuck on that one. Could you try saying it another way?"
+
+
+def run_chat(model: str | None = None) -> int:
+    """Run the interactive chat until the user leaves."""
+    selected = model or os.environ.get("ARIA_MODEL") or DEFAULT_MODEL
+    conversation = Conversation(OllamaClient(selected))
+    print(f"ARIA (model: {selected}). Say 'exit' to leave. ARIA never places trades.")
+    print("Nothing is saved until you see a 'Journal created' or 'Trade closed' line.\n")
+    while True:
+        try:
+            text = input("You: ").strip()
+        except EOFError:
+            print()
+            return 0
+        if not text:
+            continue
+        if text.lower() in {"exit", "quit", "bye"}:
+            return 0
+        reply = conversation.send(text)
+        if reply:
+            print(f"\nARIA: {reply}\n")
