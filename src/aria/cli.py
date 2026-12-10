@@ -4,6 +4,7 @@ import argparse
 import sys
 
 from aria import account_repository as accounts
+from aria import assistant
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
@@ -231,12 +232,21 @@ def _close(args) -> int:
     return 0
 
 
+def _chat(args) -> int:
+    return assistant.run_chat(getattr(args, "model", None))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aria",
         description="AI Research & Investment Assistant. Analysis only: ARIA never trades.",
     )
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser.set_defaults(handler=_chat)
+    commands = parser.add_subparsers(dest="command")
+
+    chat = commands.add_parser("chat", help="talk to ARIA in plain English (the default)")
+    chat.add_argument("--model", help="Ollama model; defaults to ARIA_MODEL")
+    chat.set_defaults(handler=_chat)
 
     setup = commands.add_parser("setup", help="create or update your account profile")
     setup.add_argument("--account-size", type=_argument_number)
