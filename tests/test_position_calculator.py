@@ -117,6 +117,62 @@ def test_futures_floor_tolerates_float_error():
     assert data["contracts"] == 8
 
 
+def test_futures_margin_in_home_currency_is_not_converted():
+    # Margin stated as 900 GBP. Budget 5,000 GBP -> floor(5,000 / 900) = 5 contracts.
+    # Risk/contract = 20 EUR * 0.8 = 16 GBP -> floor(100 / 16) = 6, so margin decides.
+    # In EUR the same margin is 900 / 0.8 = 1,125.
+    data, _ = futures_entry(
+        _account(currency="GBP"),
+        entry=20_000,
+        stop=20_020,
+        target=19_950,
+        contract_multiplier=1,
+        tick_size=1,
+        quote_currency="EUR",
+        quote_to_account_rate=0.8,
+        initial_margin_account=900,
+    )
+
+    assert data["margin_per_contract_account"] == 900
+    assert data["initial_margin_quote"] == 1125
+    assert data["margin_based_max_contracts"] == 5
+    assert data["contracts"] == 5
+    assert data["planned_margin"] == 4500
+
+
+def test_futures_requires_exactly_one_margin_value():
+    values = {
+        "entry": 20_000, "stop": 20_020, "target": 19_950, "contract_multiplier": 1,
+        "tick_size": 1, "quote_currency": "EUR", "quote_to_account_rate": 0.8,
+    }  # fmt: skip
+    with pytest.raises(ValueError, match="exactly one"):
+        futures_entry(_account(), **values)
+    with pytest.raises(ValueError, match="exactly one"):
+        futures_entry(
+            _account(), initial_margin_quote=1, initial_margin_account=1, **values
+        )
+
+
+@pytest.mark.parametrize(
+    ("margin_currency", "expected"), [("GBP", 900), ("EUR", 720), ("USD", None)]
+)
+def test_dispatcher_uses_saved_margin_currency(margin_currency, expected):
+    row = {
+        "symbol": "TEST", "instrument_type": "futures", "quote_currency": "EUR",
+        "contract_multiplier": 1, "tick_size": 1, "initial_margin": 900,
+        "initial_margin_currency": margin_currency,
+    }  # fmt: skip
+    trade = {"entry": 20_000, "stop": 20_020, "target": 19_950,
+             "quote_to_account_rate": 0.8}  # fmt: skip
+    if expected is None:
+        with pytest.raises(ValueError, match="neither"):
+            position_calculator(_account(currency="GBP"), row, trade)
+        return
+
+    data, _ = position_calculator(_account(currency="GBP"), row, trade)
+    assert data["margin_per_contract_account"] == expected
+
+
 def test_futures_warns_when_one_contract_exceeds_risk():
     # Max risk 1,000 * 1% = 10; one ES contract with a 4-tick stop risks 50.
     data, summary = futures_entry(

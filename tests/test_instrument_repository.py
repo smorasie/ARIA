@@ -18,7 +18,8 @@ def _spec(**overrides):
         "quote_currency": "usd",
         "contract_multiplier": 5,
         "tick_size": 0.25,
-        "initial_margin_quote": 1500,
+        "initial_margin": 1500,
+        "initial_margin_currency": "usd",
         "commission_round_turn_quote": 1.24,
         "slippage_ticks": 1,
         "max_margin_fraction": 0.5,
@@ -39,9 +40,9 @@ def test_save_normalizes_and_get_ignores_case(personal_database):
 
 def test_saving_again_replaces_values_without_a_duplicate(personal_database):
     instruments.save_futures_instrument(**_spec())
-    updated = instruments.save_futures_instrument(**_spec(initial_margin_quote=2000))
+    updated = instruments.save_futures_instrument(**_spec(initial_margin=2000))
 
-    assert updated["initial_margin_quote"] == 2000
+    assert updated["initial_margin"] == 2000
     assert [row["symbol"] for row in instruments.list_instruments()] == ["MES"]
 
 
@@ -77,7 +78,8 @@ def test_saved_row_works_with_the_calculator(personal_database):
         ({"quote_currency": "EURO"}, "quote_currency"),
         ({"contract_multiplier": 0}, "contract_multiplier"),
         ({"tick_size": float("nan")}, "tick_size"),
-        ({"initial_margin_quote": -1}, "initial_margin_quote"),
+        ({"initial_margin": -1}, "initial_margin"),
+        ({"initial_margin_currency": "POUND"}, "initial_margin_currency"),
         ({"commission_round_turn_quote": -1}, "commission"),
         ({"slippage_ticks": 1.5}, "slippage_ticks"),
         ({"max_margin_fraction": 1.5}, "max_margin_fraction"),
