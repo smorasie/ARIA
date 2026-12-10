@@ -356,15 +356,18 @@ if __name__ == "__main__":
         "leverage": 1,
         "account_currency": "GBP",
     }
-    _, text = forex_entry(
+    _, text = futures_entry(
         demo_account,
-        entry=209.520,
-        stop=209.300,
-        target=209.590,
-        quote_per_account=209.45,
-        pip_size=0.01,
-        instrument="GBPJPY",
-        base_currency="GBP",
-        quote_currency="JPY",
+        entry=25100,
+        stop=25118,
+        target=25045,
+        instrument="FDX",
+        quote_currency="GBP",
+        quote_to_account_rate=0.84,  # GBP per EUR; update before trade
+        initial_margin_quote=915.9444,  # enter current broker margin
+        commission_round_turn_quote=1.5,  # enter your actual costs
+        slippage_ticks=2,
+        contract_multiplier=1,
+        tick_size=1,
     )
     print(text)
