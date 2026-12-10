@@ -9,6 +9,9 @@ description = "AI Research & Investment Assistant"
 requires-python = ">=3.12"
 dependencies = []
 
+[project.scripts]
+aria = "aria.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8"
