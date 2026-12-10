@@ -10,6 +10,7 @@ from aria import instrument_repository as instruments
 from aria import journal as journals
 from aria import prompts
 from aria.local import database
+from aria.paths import require_project_folder
 from aria.position_calculator import position_calculator
 
 
@@ -24,7 +25,11 @@ def _setup(args) -> int:
     existing = accounts.retrieve_active_account()
     risk_fraction = None if args.risk_percent is None else args.risk_percent / 100
     if existing is None:
+        name = args.name
+        if not name and not (args.account_size and risk_fraction and args.currency):
+            name = input("Your name: ").strip() or None
         account = accounts.create_account(
+            user_name=name,
             account_size=args.account_size or prompts.ask_number("Account size"),
             risk_fraction=risk_fraction or prompts.ask_number("Risk per trade (%)") / 100,
             leverage=args.leverage or 1,
@@ -37,9 +42,12 @@ def _setup(args) -> int:
             risk_fraction=risk_fraction,
             leverage=args.leverage,
             account_currency=args.currency,
+            user_name=args.name,
         )
-        account = accounts.confirm_account()
-        print("Account updated and confirmed.")
+        # Stating the account size counts as confirming it for the weekly reminder.
+        if args.account_size is not None:
+            account = accounts.confirm_account()
+        print("Account updated.")
     print(
         f"{account['account_size']:,.2f} {account['account_currency']} | "
         f"risk {account['risk_fraction'] * 100:g}% | leverage {account['leverage']:g}"
@@ -101,7 +109,7 @@ def _instrument_list(_args) -> int:
 
 
 def _plan(args) -> int:
-    account = accounts.validate_account()
+    account = prompts.remind_if_account_is_old(accounts.validate_account())
     instrument = instruments.get_instrument(args.symbol)
     if instrument["instrument_type"] != "futures":
         raise ValueError("Only futures can be planned from the terminal for now.")
@@ -233,6 +241,11 @@ def _close(args) -> int:
 
 
 def _chat(args) -> int:
+    account = accounts.retrieve_active_account()
+    if account is None:
+        prompts.first_run_setup()
+    else:
+        prompts.remind_if_account_is_old(account)
     return assistant.run_chat(getattr(args, "model", None))
 
 
@@ -249,6 +262,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.set_defaults(handler=_chat)
 
     setup = commands.add_parser("setup", help="create or update your account profile")
+    setup.add_argument("--name", help="your name")
     setup.add_argument("--account-size", type=_argument_number)
     setup.add_argument("--risk-percent", type=_argument_number)
     setup.add_argument("--leverage", type=_argument_number)
@@ -330,8 +344,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        require_project_folder()
         database.initialize_database("personal")
         return args.handler(args)
+    except accounts.AccountNotFoundError as error:
+        print(f"Error: {error} Run aria to set up.", file=sys.stderr)
+        return 1
     except (
         ValueError,
         LookupError,

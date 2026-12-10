@@ -1,28 +1,14 @@
 """SQLite initialization and migration helpers for ARIA's local database."""
 
-import os
 import re
 import sqlite3
-import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-
-def _default_data_directory() -> Path:
-    """Return a per-user application data directory on the current platform."""
-    if sys.platform == "win32":
-        return (
-            Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
-            / "ARIA"
-        )
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "ARIA"
-    return (
-        Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "aria"
-    )
+from aria.paths import DATA_DIR
 
 
-DB_PATH = _default_data_directory() / "aria.db"
+DB_PATH = DATA_DIR / "aria.db"
 PACKAGE_SQL_PATH = Path(__file__).resolve().parents[1] / "sql"
 SCHEMA_SQL_PATH = PACKAGE_SQL_PATH / "schema.sql"
 DEMO_SQL_PATH = PACKAGE_SQL_PATH / "seed_demo.sql"
