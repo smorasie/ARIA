@@ -1,98 +1,22 @@
 """ARIA's terminal commands. ARIA only plans and records trades; it never trades."""
 
 import argparse
-import math
 import sys
-from datetime import datetime
 
 from aria import account_repository as accounts
+from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
+from aria import prompts
 from aria.local import database
 from aria.position_calculator import position_calculator
 
 
-def _number(text: str) -> int | float:
-    """Convert text to a number, keeping whole numbers as ``int``."""
-    try:
-        value = float(text)
-    except ValueError:
-        raise ValueError(f"'{text}' is not a number.") from None
-    if not math.isfinite(value):
-        raise ValueError(f"'{text}' is not a finite number.")
-    return int(value) if value.is_integer() else value
-
-
 def _argument_number(text: str) -> int | float:
     try:
-        return _number(text)
+        return prompts.number(text)
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error)) from None
-
-
-def _ask_number(label: str) -> int | float:
-    while True:
-        try:
-            return _number(input(f"{label}: ").strip())
-        except ValueError as error:
-            print(error)
-
-
-def _ask_optional(label: str) -> str | None:
-    return input(f"{label} (Enter to skip): ").strip() or None
-
-
-def _ask_optional_number(label: str) -> int | float | None:
-    while True:
-        answer = _ask_optional(label)
-        if answer is None:
-            return None
-        try:
-            return _number(answer)
-        except ValueError as error:
-            print(error)
-
-
-def _ask_quantity() -> int:
-    while True:
-        value = _ask_number("Contracts")
-        if isinstance(value, int) and value >= 1:
-            return value
-        print("Contracts must be a whole number of at least one.")
-
-
-def _ask_time(label: str, trade_date: str, not_before: datetime | None = None) -> datetime:
-    while True:
-        try:
-            value = journals.parse_utc_time(input(f"{label}: "), trade_date)
-        except ValueError as error:
-            print(error)
-            continue
-        if not_before is not None and value < not_before:
-            print("Closing time cannot be before opening time.")
-            continue
-        return value
-
-
-def _ask_bullets(label: str) -> list[str]:
-    """Collect one bullet per line until an empty line."""
-    print(f"{label} (one per line, empty line to finish):")
-    bullets = []
-    while line := input("- ").strip():
-        bullets.append(line.removeprefix("- ").strip())
-    return bullets
-
-
-def _ask_yes_no(label: str) -> bool | None:
-    while True:
-        answer = input(f"{label} [y/n, Enter to skip]: ").strip().lower()
-        if not answer:
-            return None
-        if answer in {"y", "yes"}:
-            return True
-        if answer in {"n", "no"}:
-            return False
-        print("Please answer y or n.")
 
 
 def _setup(args) -> int:
@@ -100,10 +24,10 @@ def _setup(args) -> int:
     risk_fraction = None if args.risk_percent is None else args.risk_percent / 100
     if existing is None:
         account = accounts.create_account(
-            account_size=args.account_size or _ask_number("Account size"),
-            risk_fraction=risk_fraction or _ask_number("Risk per trade (%)") / 100,
+            account_size=args.account_size or prompts.ask_number("Account size"),
+            risk_fraction=risk_fraction or prompts.ask_number("Risk per trade (%)") / 100,
             leverage=args.leverage or 1,
-            account_currency=args.currency or input("Account currency: ").strip(),
+            account_currency=args.currency or input("Home currency: ").strip(),
         )
         print("Account saved.")
     else:
@@ -122,14 +46,41 @@ def _setup(args) -> int:
     return 0
 
 
+def _rate(args) -> int:
+    account = accounts.validate_account()
+    home = account["account_currency"]
+    if args.currency:
+        if args.value is None:
+            raise ValueError("Give the rate too, for example: aria rate EUR 0.84")
+        saved = rates.save_rate(args.currency, home, args.value)
+        print(f"Saved 1 {saved['currency']} = {saved['home_per_unit']:g} {home}.")
+        return 0
+    saved_rates = rates.list_rates(home)
+    if not saved_rates:
+        print("No exchange rates saved.")
+    for record in saved_rates:
+        status = "current" if rates.is_fresh(record) else "older than 12 hours"
+        print(f"1 {record['currency']} = {record['home_per_unit']:g} {home} ({status})")
+    return 0
+
+
 def _instrument_add(args) -> int:
+    margin_currency = args.margin_currency
+    if margin_currency is None:
+        account = accounts.retrieve_active_account()
+        if account is None:
+            raise accounts.AccountNotFoundError(
+                "Set your home currency first with: aria setup"
+            )
+        margin_currency = account["account_currency"]
     saved = instruments.save_futures_instrument(
         symbol=args.symbol,
         name=args.name,
         quote_currency=args.quote_currency,
         contract_multiplier=args.multiplier,
         tick_size=args.tick_size,
-        initial_margin_quote=args.margin,
+        initial_margin=args.margin,
+        initial_margin_currency=margin_currency,
         commission_round_turn_quote=args.commission,
         slippage_ticks=args.slippage_ticks,
         max_margin_fraction=args.max_margin_fraction,
@@ -154,17 +105,12 @@ def _plan(args) -> int:
     if instrument["instrument_type"] != "futures":
         raise ValueError("Only futures can be planned from the terminal for now.")
 
-    entry = args.entry if args.entry is not None else _ask_number("Entry")
-    stop = args.stop if args.stop is not None else _ask_number("Stop")
-    target = args.target if args.target is not None else _ask_number("Target")
-    rate = args.rate
-    if rate is None:
-        if instrument["quote_currency"] == account["account_currency"]:
-            rate = 1
-        else:
-            rate = _ask_number(
-                f"{account['account_currency']} per 1 {instrument['quote_currency']}"
-            )
+    entry = args.entry if args.entry is not None else prompts.ask_number("Entry")
+    stop = args.stop if args.stop is not None else prompts.ask_number("Stop")
+    target = args.target if args.target is not None else prompts.ask_number("Target")
+    rate = prompts.resolve_rate(
+        instrument["quote_currency"], account["account_currency"], args.rate
+    )
 
     data, summary = position_calculator(
         account,
@@ -180,7 +126,7 @@ def _plan(args) -> int:
         print("No journal created: the position size is zero.")
         return 0
 
-    strategy = args.strategy or _ask_optional("Strategy")
+    strategy = args.strategy or prompts.ask_optional("Strategy")
     market_context = {}
     analysis = {}
     if args.notes:
@@ -191,13 +137,13 @@ def _plan(args) -> int:
             ("support", "Support"),
             ("resistance", "Resistance"),
         ):
-            market_context[key] = _ask_optional(label)
+            market_context[key] = prompts.ask_optional(label)
         for key, label in (
             ("observation", "Observations"),
             ("hypothesis", "Hypothesis"),
             ("invalidation", "Invalidation"),
         ):
-            analysis[key] = _ask_bullets(label)
+            analysis[key] = prompts.ask_bullets(label)
 
     path = journals.create_journal(
         data,
@@ -237,25 +183,31 @@ def _close(args) -> int:
     )
 
     date = journal["metadata"]["date"]
-    actual_entry = args.entry if args.entry is not None else _ask_number("Opening price")
-    exit_price = args.exit if args.exit is not None else _ask_number("Closing price")
-    quantity = args.quantity if args.quantity is not None else _ask_quantity()
+    actual_entry = args.entry if args.entry is not None else prompts.ask_number("Opening price")
+    exit_price = args.exit if args.exit is not None else prompts.ask_number("Closing price")
+    quantity = args.quantity if args.quantity is not None else prompts.ask_quantity()
     # Check everything before asking for notes, so a typo never loses them.
     opened_at = (
         journals.parse_utc_time(args.opened, date)
         if args.opened
-        else _ask_time("Opening time UTC (HH:MM)", date)
+        else prompts.ask_time("Opening time UTC (HH:MM)", date)
     )
     closed_at = (
         journals.parse_utc_time(args.closed, date)
         if args.closed
-        else _ask_time("Closing time UTC (HH:MM)", date, not_before=opened_at)
+        else prompts.ask_time("Closing time UTC (HH:MM)", date, not_before=opened_at)
     )
     pnl = args.pnl
     if pnl is None:
-        pnl = _ask_optional_number(f"Realised P&L in {currency} from your platform")
-    notes = _ask_bullets("Final thoughts")
-    followed_plan = _ask_yes_no("Did you follow the plan?")
+        pnl = prompts.ask_optional_number(f"Realised P&L in {currency} from your platform")
+    rate = None
+    if pnl is None:
+        # P&L is reported in home currency, so it needs a current rate.
+        rate = prompts.resolve_rate(
+            journal["instrument"]["quote_currency"], currency, args.rate
+        )
+    notes = prompts.ask_bullets("Final thoughts")
+    followed_plan = prompts.ask_yes_no("Did you follow the plan?")
 
     closed_journal = journals.close_journal(
         trade_id,
@@ -266,7 +218,7 @@ def _close(args) -> int:
         closed_at=closed_at,
         trader_notes=notes,
         followed_plan=followed_plan,
-        quote_to_account_rate=args.rate,
+        quote_to_account_rate=rate,
         realised_pnl=pnl,
     )
     result = closed_journal["result"]
@@ -290,8 +242,17 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--account-size", type=_argument_number)
     setup.add_argument("--risk-percent", type=_argument_number)
     setup.add_argument("--leverage", type=_argument_number)
-    setup.add_argument("--currency")
+    setup.add_argument(
+        "--currency", "--home-currency", dest="currency", help="your home currency"
+    )
     setup.set_defaults(handler=_setup)
+
+    rate = commands.add_parser("rate", help="show or set exchange rates")
+    rate.add_argument("currency", nargs="?")
+    rate.add_argument(
+        "value", nargs="?", type=_argument_number, help="home currency per 1 unit"
+    )
+    rate.set_defaults(handler=_rate)
 
     instrument = commands.add_parser("instrument", help="manage instruments")
     instrument_commands = instrument.add_subparsers(dest="action", required=True)
@@ -305,7 +266,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--margin",
         type=_argument_number,
         required=True,
-        help="initial margin per contract, in the quote currency",
+        help="initial margin per contract",
+    )
+    add.add_argument(
+        "--margin-currency", help="currency of the margin; defaults to your home currency"
     )
     add.add_argument("--commission", type=_argument_number, default=0)
     add.add_argument("--slippage-ticks", type=int, default=0)
@@ -325,7 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument(
         "--rate",
         type=_argument_number,
-        help="account currency per 1 unit of the contract's currency",
+        help="home currency per 1 unit of the contract's currency",
     )
     plan.add_argument("--strategy")
     plan.add_argument("--session")
@@ -347,7 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
     close.add_argument(
         "--rate",
         type=_argument_number,
-        help="closing conversion rate, if P&L should be calculated with a new rate",
+        help="home currency per 1 unit of the contract's currency",
     )
     close.set_defaults(handler=_close)
     return parser
