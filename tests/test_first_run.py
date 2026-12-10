@@ -152,20 +152,19 @@ def test_setup_command_can_change_the_name(workspace, answers, capsys):
     assert accounts.retrieve_active_account()["user_name"] == "Alex"
 
 
-def test_chat_can_update_saved_details(workspace, answers):
+def test_chat_really_saves_a_new_account_size_without_the_model(workspace, answers, capsys):
+    # A real model replied "Your account size is 8500" here without saving anything.
     _account()
     _age_account(days=3)
     before = accounts.retrieve_active_account()["last_confirmed_at"]
     answers("y")
-    model = EchoModel(
-        {"content": "", "tool_calls": [{"function": {"name": "setup_account",
-            "arguments": {"account_size": 12500}}}]},
-        {"content": "Updated."},
-    )  # fmt: skip
+    model = EchoModel()  # any model call would fail: it has no replies
     conversation = assistant.Conversation(model)
 
-    conversation.send("My account is 12500 now")
+    reply = conversation.send("My account is 12,500 now")
 
+    assert reply == "Done, I'll remember that."
+    assert "Account size: 12500" in capsys.readouterr().out
     saved = accounts.retrieve_active_account()
     assert saved["account_size"] == 12_500
     assert saved["user_name"] == "Sam"
@@ -174,6 +173,66 @@ def test_chat_can_update_saved_details(workspace, answers):
     model.replies.append({"content": "OK"})
     conversation.send("thanks")
     assert "Account size: 12500" in model.seen[-1][0]["content"]
+
+
+def test_declining_an_update_changes_nothing(workspace, answers):
+    _account()
+    answers("n")
+
+    reply = assistant.Conversation(EchoModel()).send("my balance is 500")
+
+    assert "left your details" in reply
+    assert accounts.retrieve_active_account()["account_size"] == 10_000
+
+
+def test_invalid_update_is_reported_honestly(workspace, answers):
+    _account()
+    answers("y")
+
+    reply = assistant.Conversation(EchoModel()).send("my account is 0 now")
+
+    assert reply.startswith("I couldn't save that")
+    assert accounts.retrieve_active_account()["account_size"] == 10_000
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("my account is 8500 now", {"account_size": "8500"}),
+        ("account size is now 9,000", {"account_size": "9000"}),
+        ("My balance is £8750.50", {"account_size": "8750.50"}),
+        ("update my account to 9100", {"account_size": "9100"}),
+        ("my account has gone to 9200", {"account_size": "9200"}),
+        ("I'm risking 2 percent now", {"risk_percent": "2"}),
+        ("change my risk to 0.5%", {"risk_percent": "0.5"}),
+        ("change my home currency to EUR", {"home_currency": "EUR"}),
+        ("my name is Alex", {"user_name": "Alex"}),
+        (
+            "my account is 8000 and I risk 1 percent",
+            {"account_size": "8000", "risk_percent": "1"},
+        ),
+    ],
+)
+def test_statements_that_update_saved_details(text, expected):
+    assert assistant.saved_details_update(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "what's my account size?",
+        "how much is my account",
+        "is my account 9000",
+        "what if my account is 9000",
+        "my account lost 200 today",
+        "my account is 12k",
+        "Thinking of shorting TEST at 20000, stop 20020, target 19950",
+        "closed it at 19960 at 09:40, I risked too much",
+        "hello",
+    ],
+)
+def test_other_messages_are_not_updates(text):
+    assert assistant.saved_details_update(text) == {}
 
 
 @pytest.mark.parametrize(

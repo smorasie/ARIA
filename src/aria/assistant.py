@@ -135,6 +135,48 @@ _CLOSE_INSTRUCTIONS = (
 )
 
 
+_QUESTION_START = re.compile(
+    r"^\s*(what|how|why|when|where|which|who|if|could|would|should|can|do|does|did|is|are)\b",
+    re.IGNORECASE,
+)
+_SIZE_UPDATE = re.compile(
+    r"\b(?:account|balance)(?: size| balance)?"
+    r"(?: is| now| has| gone| went| grown| dropped| fallen| changed| to| at| =|:)+\s*"
+    r"[£$€]?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\s*[kK%])",
+    re.IGNORECASE,
+)
+_RISK_UPDATE = re.compile(
+    r"\b(?:risk|risking)(?: per trade| is| now| to| at| =|:)*\s*"
+    r"(\d+(?:\.\d+)?)\s*(?:%|percent|per cent)",
+    re.IGNORECASE,
+)
+_CURRENCY_UPDATE = re.compile(
+    r"\b(?:home|account) currency(?: is| now| to| =|:)+\s*([A-Za-z]{3})\b", re.IGNORECASE
+)
+_NAME_UPDATE = re.compile(r"\b(?:my name is|call me)\s+([^\W\d_][\w'-]*)", re.IGNORECASE)
+
+
+def saved_details_update(text: str) -> dict:
+    """Return the saved details a statement changes, or nothing for a question.
+
+    Python recognises these itself because a model can claim to have saved a new
+    value without doing so.
+    """
+    stripped = text.strip()
+    if stripped.endswith("?") or _QUESTION_START.match(stripped):
+        return {}
+    update = {}
+    if match := _SIZE_UPDATE.search(stripped):
+        update["account_size"] = match.group(1).replace(",", "")
+    if match := _RISK_UPDATE.search(stripped):
+        update["risk_percent"] = match.group(1)
+    if match := _CURRENCY_UPDATE.search(stripped):
+        update["home_currency"] = match.group(1)
+    if match := _NAME_UPDATE.search(stripped):
+        update["user_name"] = match.group(1)
+    return update
+
+
 def is_decision_question(text: str) -> bool:
     """Return whether the user is asking ARIA to make a trading decision."""
     return bool(_DECISION_PATTERN.search(text))
@@ -249,6 +291,15 @@ class Conversation:
         self.runner = runner or ToolRunner()
         self.messages = [{"role": "system", "content": _system_prompt()}]
 
+    def _update_saved_details(self, update: dict) -> str:
+        """Save changed details and report what really happened, without the model."""
+        result = json.loads(self.runner.run("setup_account", update))
+        if result.get("saved"):
+            return "Done, I'll remember that."
+        if result.get("declined"):
+            return "OK, I've left your details as they were."
+        return f"I couldn't save that: {result.get('error')}"
+
     def _record_closed_trade(self, text: str) -> None:
         """Extract closing details with forced JSON; notes come straight from the user."""
         message = self.client.chat(
@@ -290,6 +341,11 @@ class Conversation:
         if is_decision_question(text):
             self.messages.append({"role": "assistant", "content": DECISION_REPLY})
             return DECISION_REPLY
+        update = saved_details_update(text)
+        if update and accounts.retrieve_active_account() is not None:
+            reply = self._update_saved_details(update)
+            self.messages.append({"role": "assistant", "content": reply})
+            return reply
         if looks_like_closed_trade(text):
             self._record_closed_trade(text)
         for _ in range(MAX_TOOL_ROUNDS):
