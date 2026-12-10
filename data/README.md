@@ -13,6 +13,7 @@ Store local personal data in `user/`. Its contents are ignored by Git; only this
 placeholder is tracked so the directory exists in a fresh checkout.
 
 Trade journals are saved here as `YYMMDD-HHMM-{instrument}.json`, using UTC time.
+ARIA's database, `aria.db`, is saved here too.
 
 ## Privacy
 

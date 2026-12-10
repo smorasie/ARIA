@@ -132,12 +132,13 @@ def test_plan_asks_python_for_rate_prints_real_figures_and_creates_journal(
 
     reply = assistant.Conversation(model).send(PLAN_TEXT)
 
-    assert reply == "Done."
+    assert "The decision is yours" in reply
+    assert "should" not in reply.lower()
+    assert len(model.seen) == 1  # the model does not comment on the result
     assert "Position size: 5 contract(s)" in capsys.readouterr().out
     journal = json.loads(next(ready.glob("*.json")).read_text(encoding="utf-8"))
     assert journal["plan"]["risk"]["planned_position_size"] == 5
     assert journal["calculation"]["quote_to_account_rate"] == 0.8
-    assert _results(model)[0]["contracts"] == 5
 
 
 def test_invented_price_is_refused_and_nothing_is_created(ready, answers):
@@ -158,7 +159,9 @@ def test_declining_the_journal_creates_no_file(ready, answers):
     answers("0.8", "n")
     model = ScriptedModel(_call("plan_trade", **PLAN_ARGS), _say("No problem."))
 
-    assistant.Conversation(model).send(PLAN_TEXT)
+    reply = assistant.Conversation(model).send(PLAN_TEXT)
+
+    assert reply == "OK, I didn't create a journal."
 
     assert not ready.exists() or not list(ready.iterdir())
 
@@ -167,8 +170,9 @@ def test_what_if_only_calculates(ready, answers, capsys):
     answers("0.8")
     model = ScriptedModel(_call("plan_trade", what_if=True, **PLAN_ARGS), _say("OK."))
 
-    assistant.Conversation(model).send(PLAN_TEXT)
+    reply = assistant.Conversation(model).send(PLAN_TEXT)
 
+    assert reply == "That's the calculation. Nothing was saved."
     assert "Position size: 5" in capsys.readouterr().out
     assert not ready.exists() or not list(ready.iterdir())
 
@@ -228,8 +232,10 @@ def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, cap
         _say("All saved."),
     )
 
-    assistant.Conversation(model).send(CLOSE_TEXT)
+    reply = assistant.Conversation(model).send(CLOSE_TEXT)
 
+    assert reply == "That's in your journal now."
+    assert len(model.seen) == 1  # only the forced extraction reached the model
     assert model.formats[0]["required"][0] == "opening_price"  # JSON was forced
     assert "Trade closed: win | net 168.00 GBP (calculated, estimate)" in capsys.readouterr().out
     journal = json.loads(path.read_text(encoding="utf-8"))
@@ -516,9 +522,8 @@ def test_client_reports_unreachable_service():
 
 
 def test_bare_aria_starts_chat_and_reports_ollama_being_down(
-    workspace, monkeypatch, capsys
+    ready, monkeypatch, capsys
 ):
-    monkeypatch.setattr(assistant, "OLLAMA_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(
         assistant.OllamaClient,
         "__init__",
@@ -535,7 +540,7 @@ def test_bare_aria_starts_chat_and_reports_ollama_being_down(
     assert "Is it running" in capsys.readouterr().err
 
 
-def test_chat_exits_cleanly(workspace, monkeypatch, capsys):
+def test_chat_exits_cleanly(ready, monkeypatch, capsys):
     pending = ["", "exit"]
     monkeypatch.setattr("builtins.input", lambda _prompt="": pending.pop(0))
 

@@ -7,9 +7,11 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
+from aria import account_repository as accounts
 from aria.tools import TOOL_SCHEMAS, ToolRunner
 
-OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+# Only ever the Ollama service on this machine, so conversations stay local.
+OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "qwen2.5-coder:7b"
 MAX_TOOL_ROUNDS = 6
 REQUEST_TIMEOUT_SECONDS = 300
@@ -66,7 +68,26 @@ You: {{"name": "close_trade", "arguments": {{"opening_price": 101, "closing_pric
 patient", "exited late"]}}}}
 These examples are only to show the format. Use the user's real details.
 
+{profile}
+
 The current UTC time is {now}."""
+
+
+def _system_prompt() -> str:
+    account = accounts.retrieve_active_account()
+    profile = "No account is set up yet."
+    if account is not None:
+        name = account.get("user_name") or "not given"
+        profile = (
+            "You already know this about the user, so never ask for it again unless they "
+            f"want to change it. Name: {name}. Home currency: {account['account_currency']}. "
+            f"Account size: {account['account_size']}. "
+            f"Risk per trade: {account['risk_fraction'] * 100:g}%. "
+            "If they say any of these changed, use setup_account."
+        )
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return SYSTEM_PROMPT.format(now=now, profile=profile)
+
 
 
 DECISION_REPLY = (
@@ -112,6 +133,69 @@ _CLOSE_INSTRUCTIONS = (
     "the message says. opening_price is where they got in and closing_price is where "
     "they got out. Times are HH:MM. Use null for trade_id and realised_pnl unless stated."
 )
+
+
+_QUESTION_START = re.compile(
+    r"^\s*(what|how|why|when|where|which|who|if|could|would|should|can|do|does|did|is|are)\b",
+    re.IGNORECASE,
+)
+_SIZE_UPDATE = re.compile(
+    r"\b(?:account|balance)(?: size| balance)?"
+    r"(?: is| now| has| gone| went| grown| dropped| fallen| changed| to| at| =|:)+\s*"
+    r"[£$€]?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\s*[kK%])",
+    re.IGNORECASE,
+)
+_RISK_UPDATE = re.compile(
+    r"\b(?:risk|risking)(?: per trade| is| now| to| at| =|:)*\s*"
+    r"(\d+(?:\.\d+)?)\s*(?:%|percent|per cent)",
+    re.IGNORECASE,
+)
+_CURRENCY_UPDATE = re.compile(
+    r"\b(?:home|account) currency(?: is| now| to| =|:)+\s*([A-Za-z]{3})\b", re.IGNORECASE
+)
+_NAME_UPDATE = re.compile(r"\b(?:my name is|call me)\s+([^\W\d_][\w'-]*)", re.IGNORECASE)
+
+
+def saved_details_update(text: str) -> dict:
+    """Return the saved details a statement changes, or nothing for a question.
+
+    Python recognises these itself because a model can claim to have saved a new
+    value without doing so.
+    """
+    stripped = text.strip()
+    if stripped.endswith("?") or _QUESTION_START.match(stripped):
+        return {}
+    update = {}
+    if match := _SIZE_UPDATE.search(stripped):
+        update["account_size"] = match.group(1).replace(",", "")
+    if match := _RISK_UPDATE.search(stripped):
+        update["risk_percent"] = match.group(1)
+    if match := _CURRENCY_UPDATE.search(stripped):
+        update["home_currency"] = match.group(1)
+    if match := _NAME_UPDATE.search(stripped):
+        update["user_name"] = match.group(1)
+    return update
+
+
+def _result_reply(result_text: str) -> str | None:
+    """Return Python's reply for sizing and closing results, whose figures are printed.
+
+    The model doesn't comment on these, so it can't misstate a figure or turn a
+    calculation into advice such as "you should short".
+    """
+    try:
+        result = json.loads(result_text)
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or not result.get("shown_to_user"):
+        return None
+    if result.get("outcome"):
+        return "That's in your journal now."
+    if result.get("journal"):
+        return f"That's the size for your plan, saved as {result['journal']}. The decision is yours."
+    if result.get("declined"):
+        return "OK, I didn't create a journal."
+    return "That's the calculation. Nothing was saved."
 
 
 def is_decision_question(text: str) -> bool:
@@ -226,10 +310,18 @@ class Conversation:
     def __init__(self, client, runner: ToolRunner | None = None) -> None:
         self.client = client
         self.runner = runner or ToolRunner()
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-        self.messages = [{"role": "system", "content": SYSTEM_PROMPT.format(now=now)}]
+        self.messages = [{"role": "system", "content": _system_prompt()}]
 
-    def _record_closed_trade(self, text: str) -> None:
+    def _update_saved_details(self, update: dict) -> str:
+        """Save changed details and report what really happened, without the model."""
+        result = json.loads(self.runner.run("setup_account", update))
+        if result.get("saved"):
+            return "Done, I'll remember that."
+        if result.get("declined"):
+            return "OK, I've left your details as they were."
+        return f"I couldn't save that: {result.get('error')}"
+
+    def _record_closed_trade(self, text: str) -> str | None:
         """Extract closing details with forced JSON; notes come straight from the user."""
         message = self.client.chat(
             [
@@ -242,9 +334,9 @@ class Conversation:
         try:
             fields = json.loads(message.get("content") or "")
         except ValueError:
-            return
+            return None
         if not isinstance(fields, dict):
-            return
+            return None
         arguments = {key: value for key, value in fields.items() if value is not None}
         arguments.pop("notes", None)
         arguments["notes"] = bullet_notes(text)
@@ -261,16 +353,25 @@ class Conversation:
         self.messages.append(
             {"role": "tool", "tool_name": "close_trade", "content": result}
         )
+        return result
 
     def send(self, text: str) -> str:
         """Send the user's message, run any requested tools and return ARIA's reply."""
         self.runner.record_user_message(text)
+        self.messages[0]["content"] = _system_prompt()  # saved details may have changed
         self.messages.append({"role": "user", "content": text})
         if is_decision_question(text):
             self.messages.append({"role": "assistant", "content": DECISION_REPLY})
             return DECISION_REPLY
+        update = saved_details_update(text)
+        if update and accounts.retrieve_active_account() is not None:
+            reply = self._update_saved_details(update)
+            self.messages.append({"role": "assistant", "content": reply})
+            return reply
         if looks_like_closed_trade(text):
-            self._record_closed_trade(text)
+            if reply := _result_reply(self._record_closed_trade(text) or ""):
+                self.messages.append({"role": "assistant", "content": reply})
+                return reply
         for _ in range(MAX_TOOL_ROUNDS):
             message = self.client.chat(self.messages, TOOL_SCHEMAS)
             calls = extract_tool_calls(message)
@@ -288,11 +389,16 @@ class Conversation:
                     ],
                 }
             )
+            fixed_reply = None
             for call in calls:
                 result = self.runner.run(call["name"], call["arguments"])
                 self.messages.append(
                     {"role": "tool", "tool_name": call["name"], "content": result}
                 )
+                fixed_reply = _result_reply(result) or fixed_reply
+            if fixed_reply:
+                self.messages.append({"role": "assistant", "content": fixed_reply})
+                return fixed_reply
         return "Sorry, I got stuck on that one. Could you try saying it another way?"
 
 
@@ -300,6 +406,9 @@ def run_chat(model: str | None = None) -> int:
     """Run the interactive chat until the user leaves."""
     selected = model or os.environ.get("ARIA_MODEL") or DEFAULT_MODEL
     conversation = Conversation(OllamaClient(selected))
+    account = accounts.retrieve_active_account()
+    if account and account.get("user_name"):
+        print(f"Hi {account['user_name']}.")
     print(f"ARIA (model: {selected}). Say 'exit' to leave. ARIA never places trades.")
     print("Nothing is saved until you see a 'Journal created' or 'Trade closed' line.\n")
     while True:
