@@ -93,7 +93,7 @@ def test_version_one_database_is_migrated(isolated_database):
     database.initialize_database("personal")
 
     with database.get_conn() as conn:
-        assert conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0] == 2
+        assert conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0] == 3
         assert conn.execute("SELECT mode FROM application_config").fetchone()[0] == "personal"
 
 
@@ -110,7 +110,7 @@ def test_failed_migration_rolls_back_and_preserves_existing_rows(
 
     migrations = tmp_path / "migrations"
     migrations.mkdir()
-    (migrations / "0003_broken.sql").write_text(
+    (migrations / "0004_broken.sql").write_text(
         "ALTER TABLE account_profiles ADD COLUMN migration_probe TEXT;\n"
         "INSERT INTO missing_table VALUES (1);\n",
         encoding="utf-8",
@@ -121,7 +121,35 @@ def test_failed_migration_rolls_back_and_preserves_existing_rows(
         database.initialize_database("personal")
 
     with database.get_conn() as conn:
-        assert conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0] == 2
+        assert conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0] == 3
         assert conn.execute("SELECT account_size FROM account_profiles").fetchone()[0] == 1000
         columns = {row[1] for row in conn.execute("PRAGMA table_info(account_profiles)")}
         assert "migration_probe" not in columns
+
+
+def test_margin_migration_keeps_existing_values_in_their_currency(isolated_database, tmp_path, monkeypatch):
+    # Build a version 2 database holding a futures row, then apply the real migration.
+    only_v2 = tmp_path / "v2"
+    only_v2.mkdir()
+    (only_v2 / "0002_application_mode.sql").write_text(
+        (database.PACKAGE_SQL_PATH / "migrations" / "0002_application_mode.sql").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(database, "MIGRATIONS_PATH", only_v2)
+    database.initialize_database("personal")
+    with database.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO instruments (symbol, name, instrument_type, quote_currency, "
+            "contract_multiplier, tick_size, initial_margin_quote) "
+            "VALUES ('OLD', 'Old', 'futures', 'USD', 5, 0.25, 1500)"
+        )
+
+    monkeypatch.setattr(database, "MIGRATIONS_PATH", database.PACKAGE_SQL_PATH / "migrations")
+    database.initialize_database("personal")
+
+    with database.get_conn() as conn:
+        row = conn.execute("SELECT initial_margin, initial_margin_currency FROM instruments").fetchone()
+        assert (row[0], row[1]) == (1500, "USD")
+        # The renamed column keeps its constraint.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE instruments SET initial_margin = -1")

@@ -26,6 +26,13 @@ def _require_positive(name: str, value) -> None:
         raise ValueError(f"{name} must be a finite number greater than zero.")
 
 
+def _normalize_currency(name: str, value) -> str:
+    currency = value.strip().upper() if isinstance(value, str) else ""
+    if not _CURRENCY_PATTERN.fullmatch(currency):
+        raise ValueError(f"{name} must be a three-letter currency code.")
+    return currency
+
+
 def normalize_symbol(symbol: str) -> str:
     """Return an upper-case symbol that is also safe to use in a file name."""
     normalized = symbol.strip().upper() if isinstance(symbol, str) else ""
@@ -43,7 +50,8 @@ def save_futures_instrument(
     quote_currency: str,
     contract_multiplier: int | float,
     tick_size: int | float,
-    initial_margin_quote: int | float,
+    initial_margin: int | float,
+    initial_margin_currency: str,
     commission_round_turn_quote: int | float = 0,
     slippage_ticks: int = 0,
     max_margin_fraction: int | float = 0.5,
@@ -57,12 +65,13 @@ def save_futures_instrument(
     symbol = normalize_symbol(symbol)
     if not isinstance(name, str) or not name.strip():
         raise ValueError("name is required.")
-    currency = quote_currency.strip().upper() if isinstance(quote_currency, str) else ""
-    if not _CURRENCY_PATTERN.fullmatch(currency):
-        raise ValueError("quote_currency must be a three-letter currency code.")
+    currency = _normalize_currency("quote_currency", quote_currency)
+    margin_currency = _normalize_currency(
+        "initial_margin_currency", initial_margin_currency
+    )
     _require_positive("contract_multiplier", contract_multiplier)
     _require_positive("tick_size", tick_size)
-    _require_positive("initial_margin_quote", initial_margin_quote)
+    _require_positive("initial_margin", initial_margin)
     if not _is_number(commission_round_turn_quote) or commission_round_turn_quote < 0:
         raise ValueError("commission_round_turn_quote must be at least zero.")
     if (
@@ -79,9 +88,10 @@ def save_futures_instrument(
             """INSERT INTO instruments (
                    symbol, name, instrument_type, base_currency, quote_currency,
                    pip_size, whole_units, contract_multiplier, tick_size,
-                   initial_margin_quote, commission_round_turn_quote, slippage_ticks,
+                   initial_margin, initial_margin_currency,
+                   commission_round_turn_quote, slippage_ticks,
                    max_margin_fraction, exchange, is_active
-               ) VALUES (?, ?, 'futures', NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 1)
+               ) VALUES (?, ?, 'futures', NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                ON CONFLICT(symbol) DO UPDATE SET
                    name = excluded.name,
                    instrument_type = excluded.instrument_type,
@@ -91,7 +101,8 @@ def save_futures_instrument(
                    whole_units = NULL,
                    contract_multiplier = excluded.contract_multiplier,
                    tick_size = excluded.tick_size,
-                   initial_margin_quote = excluded.initial_margin_quote,
+                   initial_margin = excluded.initial_margin,
+                   initial_margin_currency = excluded.initial_margin_currency,
                    commission_round_turn_quote = excluded.commission_round_turn_quote,
                    slippage_ticks = excluded.slippage_ticks,
                    max_margin_fraction = excluded.max_margin_fraction,
@@ -104,7 +115,8 @@ def save_futures_instrument(
                 currency,
                 contract_multiplier,
                 tick_size,
-                initial_margin_quote,
+                initial_margin,
+                margin_currency,
                 commission_round_turn_quote,
                 slippage_ticks,
                 max_margin_fraction,
