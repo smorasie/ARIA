@@ -28,28 +28,48 @@ Phase 2 — Trade journal. See [docs/PHASES.md](docs/PHASES.md) for the full roa
 ARIA can size futures positions and keep the journal, in plain English or with
 commands. Statistics and second opinions from outside AI tools are not built yet.
 
-## Talking to ARIA
+## Getting started
 
-ARIA runs on [Ollama](https://ollama.com), so conversations stay on this machine.
-Start Ollama, then run:
+ARIA runs on [Ollama](https://ollama.com), so conversations stay on this machine. After
+following the development setup below, make the `aria` command available once:
 
 ```bash
-.venv/bin/aria
+ln -s "$PWD/.venv/bin/aria" ~/.local/bin/aria
 ```
 
-Then talk normally. The values below are made up.
+Then, from this folder, type:
+
+```bash
+aria
+```
+
+The first time, ARIA asks for your name, account currency, account size and risk per
+trade, and remembers them. You won't be asked again. If your account size hasn't been
+updated for a week, ARIA asks for the current figure.
+
+## Staying in this folder
+
+ARIA only runs inside this folder, and refuses to start anywhere else. Its database and
+journals are kept in `data/user/`. The chat model has no way to name a file or folder, and
+ARIA only connects to Ollama on this machine.
+
+This limits what ARIA does. It isn't an operating system sandbox.
+
+## Talking to ARIA
+
+Talk normally. The values below are made up.
 
 ```text
-My account is 10000 GBP and I risk 1 percent per trade
 Add TEST, name Example Future, priced in EUR, multiplier 1, tick size 1, margin 500
 Thinking of shorting TEST at 20000, stop 20020, target 19950. How many contracts?
 Closed it. Got in at 20004 at 09:10, out at 19960 at 09:40, 5 contracts.
 - Waited for confirmation
 - Took profit early
+My account is 10500 now
 ```
 
 The model only talks. Python does all the calculations, refuses figures you did not
-state, and asks you to confirm before anything is saved. **Nothing is saved until you
+state, and asks you to confirm before anything is saved. **A trade isn't saved until you
 see a `Journal created` or `Trade closed` line.**
 
 Use another model with `aria chat --model NAME` or the `ARIA_MODEL` environment
@@ -57,7 +77,7 @@ variable.
 
 ## Currencies
 
-Your home currency is set when you set up your account, and journals are in that
+Your home currency is set on the first run, and journals and earnings are in that
 currency. Margin is entered in your home currency too. ARIA never looks up exchange
 rates: if a rate is missing or more than 12 hours old, it asks you for the current one.
 
@@ -110,6 +130,7 @@ aria/
 │       ├── journal.py          # journal files
 │       ├── logging_config.py
 │       ├── main.py
+│       ├── paths.py            # keeps ARIA's data inside this folder
 │       ├── position_calculator.py
 │       ├── prompts.py          # questions asked in the terminal
 │       └── tools.py            # actions the chat model can request

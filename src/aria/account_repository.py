@@ -20,6 +20,7 @@ def _validated_profile_fields(
     risk_fraction: int | float | None = None,
     leverage: int | float | None = None,
     account_currency: str | None = None,
+    user_name: str | None = None,
 ) -> dict[str, int | float | str]:
     """Validate supplied profile values and return their normalized fields."""
     fields: dict[str, int | float | str] = {}
@@ -66,6 +67,11 @@ def _validated_profile_fields(
             raise ValueError("account_currency must be a three-letter currency code.")
         fields["account_currency"] = normalized_currency
 
+    if user_name is not None:
+        if not isinstance(user_name, str) or not user_name.strip():
+            raise ValueError("user_name must not be empty.")
+        fields["user_name"] = user_name.strip()
+
     return fields
 
 
@@ -86,7 +92,7 @@ def retrieve_active_account() -> dict[str, object] | None:
     """
     with database.get_conn() as conn:
         rows = conn.execute(
-            """SELECT id, account_size, risk_fraction, leverage, account_currency,
+            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
                       created_at, updated_at, last_confirmed_at
                FROM account_profiles
                ORDER BY id
@@ -126,6 +132,7 @@ def create_account(
     risk_fraction: float | None = None,
     leverage: int | float | None = None,
     account_currency: str | None = None,
+    user_name: str | None = None,
 ) -> dict[str, object]:
     """Create and return the installation's single account profile.
 
@@ -148,6 +155,7 @@ def create_account(
         risk_fraction=risk_fraction,
         leverage=leverage,
         account_currency=account_currency,
+        user_name=user_name,
     )
 
     with database.get_conn() as conn:
@@ -162,10 +170,11 @@ def create_account(
         now = _utc_timestamp()
         cursor = conn.execute(
             """INSERT INTO account_profiles (
-                   account_size, risk_fraction, leverage, account_currency,
+                   user_name, account_size, risk_fraction, leverage, account_currency,
                    created_at, updated_at, last_confirmed_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (
+                fields.get("user_name"),
                 fields["account_size"],
                 fields["risk_fraction"],
                 fields["leverage"],
@@ -176,7 +185,7 @@ def create_account(
             ),
         )
         row = conn.execute(
-            """SELECT id, account_size, risk_fraction, leverage, account_currency,
+            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
                       created_at, updated_at, last_confirmed_at
                FROM account_profiles WHERE id = ?""",
             (cursor.lastrowid,),
@@ -190,6 +199,7 @@ def update_account(
     risk_fraction: int | float | None = None,
     leverage: int | float | None = None,
     account_currency: str | None = None,
+    user_name: str | None = None,
 ) -> dict[str, object]:
     """Update supplied fields on the single account profile and return it.
 
@@ -201,12 +211,13 @@ def update_account(
         risk_fraction=risk_fraction,
         leverage=leverage,
         account_currency=account_currency,
+        user_name=user_name,
     )
 
     with database.get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
-            """SELECT id, account_size, risk_fraction, leverage, account_currency,
+            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
                       created_at, updated_at, last_confirmed_at
                FROM account_profiles ORDER BY id LIMIT 2"""
         ).fetchall()
@@ -230,7 +241,7 @@ def update_account(
             )
 
         row = conn.execute(
-            """SELECT id, account_size, risk_fraction, leverage, account_currency,
+            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
                       created_at, updated_at, last_confirmed_at
                FROM account_profiles WHERE id = ?""",
             (account_id,),
@@ -265,7 +276,7 @@ def confirm_account() -> dict[str, object]:
             (confirmed_at, account_id),
         )
         row = conn.execute(
-            """SELECT id, account_size, risk_fraction, leverage, account_currency,
+            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
                       created_at, updated_at, last_confirmed_at
                FROM account_profiles WHERE id = ?""",
             (account_id,),

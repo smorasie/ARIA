@@ -5,8 +5,9 @@ from an AI model.
 """
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
+from aria import account_repository as accounts
 from aria import exchange_rates as rates
 from aria import journal as journals
 
@@ -134,3 +135,92 @@ def resolve_rate(currency: str, home_currency: str, override=None) -> int | floa
             print(error)
             continue
         return value
+
+
+ACCOUNT_REMINDER_AGE = timedelta(days=7)
+
+
+def _ask_until_valid(label: str, convert):
+    """Ask until ``convert`` accepts the answer, showing why it did not."""
+    while True:
+        try:
+            return convert(input(f"{label}: ").strip())
+        except ValueError as error:
+            print(error)
+
+
+def _account_size(text: str) -> int | float:
+    value = number(text)
+    if value <= 0:
+        raise ValueError("Account size must be greater than zero.")
+    return value
+
+
+def _risk_fraction(text: str) -> float:
+    value = number(text.removesuffix("%").strip())
+    if not 0 < value <= 100:
+        raise ValueError("Risk must be above 0 and at most 100 percent.")
+    return value / 100
+
+
+def _home_currency(text: str) -> str:
+    return rates.normalize_currency(text)
+
+
+def _user_name(text: str) -> str:
+    if not text:
+        raise ValueError("Please enter a name.")
+    return text
+
+
+def first_run_setup() -> dict:
+    """Ask for everything ARIA needs to remember, then save it."""
+    print("Welcome to ARIA. Let's get you set up. I'll remember this for next time.\n")
+    name = _ask_until_valid("What's your name?", _user_name)
+    currency = _ask_until_valid("Your account (home) currency, such as GBP", _home_currency)
+    size = _ask_until_valid(f"Your account size in {currency}", _account_size)
+    risk = _ask_until_valid("How much do you risk per trade, in percent?", _risk_fraction)
+    account = accounts.create_account(
+        account_size=size,
+        risk_fraction=risk,
+        leverage=1,
+        account_currency=currency,
+        user_name=name,
+    )
+    print(f"\nYou're all set, {name}: {size:,.2f} {currency}, risking {risk * 100:g}% per trade.\n")
+    return account
+
+
+def _confirmed_age(account: dict, now: datetime) -> timedelta:
+    try:
+        confirmed = datetime.fromisoformat(str(account["last_confirmed_at"]))
+    except ValueError:
+        return ACCOUNT_REMINDER_AGE
+    if confirmed.tzinfo is None:
+        confirmed = confirmed.replace(tzinfo=timezone.utc)
+    return now - confirmed
+
+
+def remind_if_account_is_old(account: dict, *, now: datetime | None = None) -> dict:
+    """Ask for the current account size if it was last confirmed a week or more ago."""
+    current = now or datetime.now(timezone.utc)
+    age = _confirmed_age(account, current)
+    if age < ACCOUNT_REMINDER_AGE:
+        return account
+
+    currency = account["account_currency"]
+    print(
+        f"It's been {age.days} days since your account size was last updated. "
+        f"I have {account['account_size']:,.2f} {currency}."
+    )
+    while True:
+        answer = input(f"Current size in {currency} (Enter if it hasn't changed): ").strip()
+        if not answer:
+            break
+        try:
+            accounts.update_account(account_size=_account_size(answer.replace(",", "")))
+        except ValueError as error:
+            print(error)
+            continue
+        break
+    return accounts.confirm_account()
