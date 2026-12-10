@@ -516,9 +516,8 @@ def test_client_reports_unreachable_service():
 
 
 def test_bare_aria_starts_chat_and_reports_ollama_being_down(
-    workspace, monkeypatch, capsys
+    ready, monkeypatch, capsys
 ):
-    monkeypatch.setattr(assistant, "OLLAMA_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(
         assistant.OllamaClient,
         "__init__",
@@ -535,7 +534,7 @@ def test_bare_aria_starts_chat_and_reports_ollama_being_down(
     assert "Is it running" in capsys.readouterr().err
 
 
-def test_chat_exits_cleanly(workspace, monkeypatch, capsys):
+def test_chat_exits_cleanly(ready, monkeypatch, capsys):
     pending = ["", "exit"]
     monkeypatch.setattr("builtins.input", lambda _prompt="": pending.pop(0))
 

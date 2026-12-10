@@ -7,9 +7,11 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
+from aria import account_repository as accounts
 from aria.tools import TOOL_SCHEMAS, ToolRunner
 
-OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+# Only ever the Ollama service on this machine, so conversations stay local.
+OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "qwen2.5-coder:7b"
 MAX_TOOL_ROUNDS = 6
 REQUEST_TIMEOUT_SECONDS = 300
@@ -66,7 +68,26 @@ You: {{"name": "close_trade", "arguments": {{"opening_price": 101, "closing_pric
 patient", "exited late"]}}}}
 These examples are only to show the format. Use the user's real details.
 
+{profile}
+
 The current UTC time is {now}."""
+
+
+def _system_prompt() -> str:
+    account = accounts.retrieve_active_account()
+    profile = "No account is set up yet."
+    if account is not None:
+        name = account.get("user_name") or "not given"
+        profile = (
+            "You already know this about the user, so never ask for it again unless they "
+            f"want to change it. Name: {name}. Home currency: {account['account_currency']}. "
+            f"Account size: {account['account_size']}. "
+            f"Risk per trade: {account['risk_fraction'] * 100:g}%. "
+            "If they say any of these changed, use setup_account."
+        )
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return SYSTEM_PROMPT.format(now=now, profile=profile)
+
 
 
 DECISION_REPLY = (
@@ -226,8 +247,7 @@ class Conversation:
     def __init__(self, client, runner: ToolRunner | None = None) -> None:
         self.client = client
         self.runner = runner or ToolRunner()
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-        self.messages = [{"role": "system", "content": SYSTEM_PROMPT.format(now=now)}]
+        self.messages = [{"role": "system", "content": _system_prompt()}]
 
     def _record_closed_trade(self, text: str) -> None:
         """Extract closing details with forced JSON; notes come straight from the user."""
@@ -265,6 +285,7 @@ class Conversation:
     def send(self, text: str) -> str:
         """Send the user's message, run any requested tools and return ARIA's reply."""
         self.runner.record_user_message(text)
+        self.messages[0]["content"] = _system_prompt()  # saved details may have changed
         self.messages.append({"role": "user", "content": text})
         if is_decision_question(text):
             self.messages.append({"role": "assistant", "content": DECISION_REPLY})
@@ -300,6 +321,9 @@ def run_chat(model: str | None = None) -> int:
     """Run the interactive chat until the user leaves."""
     selected = model or os.environ.get("ARIA_MODEL") or DEFAULT_MODEL
     conversation = Conversation(OllamaClient(selected))
+    account = accounts.retrieve_active_account()
+    if account and account.get("user_name"):
+        print(f"Hi {account['user_name']}.")
     print(f"ARIA (model: {selected}). Say 'exit' to leave. ARIA never places trades.")
     print("Nothing is saved until you see a 'Journal created' or 'Trade closed' line.\n")
     while True:

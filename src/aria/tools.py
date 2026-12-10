@@ -97,8 +97,9 @@ TOOL_SCHEMAS = [
     ),
     _function(
         "setup_account",
-        "Create or update the account: size, risk per trade and home currency.",
+        "Update the user's saved details: name, account size, risk or home currency.",
         {
+            "user_name": {"type": "string"},
             "account_size": {"type": "number"},
             "risk_percent": {"type": "number"},
             "home_currency": {"type": "string"},
@@ -215,6 +216,7 @@ class ToolRunner:
                 "account_size": account["account_size"],
                 "risk_percent": account["risk_fraction"] * 100,
                 "home_currency": home,
+                "name": account["user_name"],
             },
             "instruments": [
                 {"symbol": row["symbol"], "name": row["name"]}
@@ -245,7 +247,7 @@ class ToolRunner:
         entry = self._stated_number("entry", entry)
         stop = self._stated_number("stop", stop)
         target = self._stated_number("target", target)
-        account = accounts.validate_account()
+        account = prompts.remind_if_account_is_old(accounts.validate_account())
         try:
             instrument = instruments.get_instrument(symbol)
         except instruments.InstrumentNotFoundError as error:
@@ -368,7 +370,7 @@ class ToolRunner:
         return {"saved": True}
 
     def _tool_setup_account(
-        self, account_size=None, risk_percent=None, home_currency=None
+        self, account_size=None, risk_percent=None, home_currency=None, user_name=None
     ) -> dict:
         size = self._optional_stated_number("account_size", account_size)
         risk = self._optional_stated_number("risk_percent", risk_percent)
@@ -381,7 +383,8 @@ class ToolRunner:
         print(
             f"\nAccount: size {size if size is not None else 'unchanged'}, "
             f"risk {risk if risk is not None else 'unchanged'}%, "
-            f"home currency {home_currency or 'unchanged'}"
+            f"home currency {home_currency or 'unchanged'}, "
+            f"name {user_name or 'unchanged'}"
         )
         if not prompts.confirm("Save this?"):
             return {"declined": "The user chose not to save this."}
@@ -392,13 +395,18 @@ class ToolRunner:
                 risk_fraction=fraction,
                 leverage=1,
                 account_currency=home_currency,
+                user_name=user_name,
             )
         else:
             accounts.update_account(
                 account_size=size,
                 risk_fraction=fraction,
                 account_currency=home_currency,
+                user_name=user_name,
             )
+            # Stating the account size counts as confirming it for the weekly reminder.
+            if size is not None:
+                accounts.confirm_account()
         print("Account saved.")
         return {"saved": True}
 
