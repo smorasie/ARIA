@@ -1,10 +1,12 @@
 """End-to-end tests of the terminal commands. All trade values are synthetic."""
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from aria import cli
+from aria import exchange_rates as rates
 from aria import journal as journals
 from aria.local import database
 
@@ -134,7 +136,7 @@ def test_zero_size_shows_warning_and_creates_no_journal(workspace, answers, caps
 
 
 def test_plan_without_account_explains_the_problem(workspace, answers, capsys):
-    assert cli.main(INSTRUMENT) == 0
+    assert cli.main([*INSTRUMENT, "--margin-currency", "GBP"]) == 0
 
     assert cli.main(PLAN) == 1
 
@@ -298,6 +300,112 @@ def test_instrument_list(workspace, answers, capsys):
     assert cli.main(["instrument", "list"]) == 0
     assert "No instruments saved" in capsys.readouterr().out
 
-    assert cli.main(INSTRUMENT) == 0
+    assert cli.main([*INSTRUMENT, "--margin-currency", "GBP"]) == 0
     assert cli.main(["instrument", "list"]) == 0
     assert "TEST: Synthetic Index Future (EUR)" in capsys.readouterr().out
+
+
+def _set_rate_age(hours):
+    rates.save_rate(
+        "EUR", "GBP", 0.5, now=datetime.now(timezone.utc) - timedelta(hours=hours)
+    )
+
+
+PRICES = ["plan", "TEST", "--entry", "20000", "--stop", "20020", "--target", "19950",
+          "--strategy", "Breakdown"]  # fmt: skip
+
+
+def test_plan_asks_for_a_rate_it_does_not_have_and_saves_it(workspace, answers, capsys):
+    _ready()
+    answers("0", "abc", "0.8")  # invalid answers are asked again
+
+    assert cli.main(PRICES) == 0
+
+    assert "greater than zero" in capsys.readouterr().out
+    _, journal = _only_journal(workspace)
+    assert journal["calculation"]["quote_to_account_rate"] == 0.8
+    assert rates.get_rate("EUR", "GBP")["home_per_unit"] == 0.8
+
+
+def test_plan_uses_a_rate_updated_within_twelve_hours(workspace, answers, capsys):
+    _ready()
+    _set_rate_age(hours=11)
+
+    assert cli.main(PRICES) == 0  # no answers supplied: it must not ask
+
+    assert "Using 1 EUR = 0.5 GBP" in capsys.readouterr().out
+    _, journal = _only_journal(workspace)
+    assert journal["calculation"]["quote_to_account_rate"] == 0.5
+
+
+def test_plan_asks_again_when_the_rate_is_over_twelve_hours_old(workspace, answers, monkeypatch):
+    _ready()
+    _set_rate_age(hours=13)
+    prompts_seen = []
+    pending = ["0.8"]
+
+    def fake_input(prompt=""):
+        prompts_seen.append(prompt)
+        return pending.pop(0)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+    assert cli.main(PRICES) == 0
+
+    assert "How many GBP is 1 EUR right now? (last: 0.5, 13 hours ago)" in prompts_seen[0]
+    _, journal = _only_journal(workspace)
+    assert journal["calculation"]["quote_to_account_rate"] == 0.8
+
+
+def test_margin_defaults_to_home_currency_and_is_not_converted(workspace, answers):
+    # Margin 500 GBP stays 500 GBP; at the 0.8 rate that is 625 EUR.
+    _ready()
+
+    assert cli.main(PLAN) == 0
+
+    _, journal = _only_journal(workspace)
+    assert journal["calculation"]["initial_margin_per_contract_gbp"] == 500
+    assert journal["calculation"]["initial_margin_quote"] == 625
+
+
+def test_instrument_needs_home_currency_for_default_margin_currency(workspace, answers, capsys):
+    assert cli.main(INSTRUMENT) == 1
+
+    assert "home currency" in capsys.readouterr().err
+
+
+def test_close_asks_for_a_new_rate_when_the_saved_one_is_old(workspace, answers, capsys):
+    _ready()
+    assert cli.main(PLAN) == 0
+    _set_rate_age(hours=13)
+    answers("20004", "19960", "5", "09:10", "09:40", "", "0.9", "", "")
+
+    assert cli.main(["close"]) == 0
+
+    # 220 EUR gross and 10 EUR fees at 0.9 -> net 189 GBP.
+    _, journal = _only_journal(workspace)
+    assert journal["result"]["net_pnl"] == 189
+
+
+def test_close_with_platform_pnl_does_not_need_a_rate(workspace, answers):
+    _ready()
+    assert cli.main(PLAN) == 0
+    _set_rate_age(hours=13)
+    answers("20004", "19960", "5", "09:10", "09:40", "-85.5", "", "")
+
+    assert cli.main(["close"]) == 0
+
+    _, journal = _only_journal(workspace)
+    assert journal["result"]["net_pnl"] == -85.5
+
+
+def test_rate_command_sets_and_lists(workspace, answers, capsys):
+    _ready()
+    assert cli.main(["rate"]) == 0
+    assert "No exchange rates saved" in capsys.readouterr().out
+
+    assert cli.main(["rate", "eur", "0.84"]) == 0
+    assert "Saved 1 EUR = 0.84 GBP" in capsys.readouterr().out
+
+    assert cli.main(["rate"]) == 0
+    assert "1 EUR = 0.84 GBP (current)" in capsys.readouterr().out

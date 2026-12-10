@@ -158,13 +158,14 @@ def futures_entry(
     tick_size,
     quote_currency,
     quote_to_account_rate,
-    initial_margin_quote,
+    initial_margin_quote=None,
     commission_round_turn_quote=0,
     slippage_ticks=0,
     max_margin_fraction=0.5,
     instrument="CUSTOM",
     instrument_name="Custom futures instrument",
     exchange="Custom",
+    initial_margin_account=None,
 ):
     """Calculate whole-contract futures sizing from caller-supplied specs.
 
@@ -173,12 +174,25 @@ def futures_entry(
     (targets are assumed to fill as limit orders, without slippage). Contracts are
     the lower of the risk limit and the margin budget
     (``account_size * max_margin_fraction``), both in account currency.
+
+    State the margin per contract as exactly one of ``initial_margin_quote`` or
+    ``initial_margin_account``.
     """
     account_size, risk = _account_values(account)
     _require_positive("contract_multiplier", contract_multiplier)
     _require_positive("tick_size", tick_size)
     _require_positive("quote_to_account_rate", quote_to_account_rate)
-    _require_positive("initial_margin_quote", initial_margin_quote)
+    if (initial_margin_quote is None) == (initial_margin_account is None):
+        raise ValueError(
+            "Provide exactly one of initial_margin_quote or initial_margin_account."
+        )
+    if initial_margin_account is None:
+        _require_positive("initial_margin_quote", initial_margin_quote)
+        margin_per_contract_account = initial_margin_quote * quote_to_account_rate
+    else:
+        _require_positive("initial_margin_account", initial_margin_account)
+        margin_per_contract_account = initial_margin_account
+        initial_margin_quote = round(initial_margin_account / quote_to_account_rate, 4)
     _require_non_negative("commission_round_turn_quote", commission_round_turn_quote)
     _require_non_negative("slippage_ticks", slippage_ticks)
     if not _is_number(max_margin_fraction) or not 0 < max_margin_fraction <= 1:
@@ -207,7 +221,6 @@ def futures_entry(
     if reward_per_contract_account <= 0:
         raise ValueError("Target does not cover the configured round-turn costs.")
 
-    margin_per_contract_account = initial_margin_quote * rate
     margin_budget = account_size * max_margin_fraction
     by_risk = _floor(max_risk / risk_per_contract_account)
     by_margin = _floor(margin_budget / margin_per_contract_account)
@@ -281,6 +294,22 @@ def futures_entry(
     return data, summary
 
 
+def _margin_arguments(account: dict, instrument: dict) -> dict:
+    """Return the calculator's margin argument for a saved or custom instrument."""
+    margin = instrument.get("initial_margin")
+    if margin is None:
+        return {"initial_margin_quote": instrument.get("initial_margin_quote")}
+    currency = instrument.get("initial_margin_currency")
+    if currency == account.get("account_currency"):
+        return {"initial_margin_account": margin}
+    if currency == instrument.get("quote_currency"):
+        return {"initial_margin_quote": margin}
+    raise ValueError(
+        f"Margin is saved in {currency}, which is neither the home currency nor the "
+        "contract's currency. Save the instrument's margin again."
+    )
+
+
 def position_calculator(account: dict, instrument: dict, trade: dict):
     """Dispatch to the forex or futures calculator; returns ``(data, summary)``."""
     instrument_type = instrument.get("type", instrument.get("instrument_type"))
@@ -309,13 +338,13 @@ def position_calculator(account: dict, instrument: dict, trade: dict):
             tick_size=instrument.get("tick_size"),
             quote_currency=instrument.get("quote_currency"),
             quote_to_account_rate=trade.get("quote_to_account_rate"),
-            initial_margin_quote=instrument.get("initial_margin_quote"),
             commission_round_turn_quote=instrument.get("commission_round_turn_quote", 0),
             slippage_ticks=instrument.get("slippage_ticks", 0),
             max_margin_fraction=instrument.get("max_margin_fraction", 0.5),
             instrument=instrument.get("symbol", "CUSTOM"),
             instrument_name=name or "Custom futures instrument",
             exchange=instrument.get("exchange") or "Custom",
+            **_margin_arguments(account, instrument),
         )
     raise ValueError("instrument type must be 'forex' or 'futures'.")
 

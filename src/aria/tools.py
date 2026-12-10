@@ -1,0 +1,447 @@
+"""Actions the chat model can request. Python does the work and checks the request.
+
+The model is treated as an unreliable messenger:
+
+* Numbers and times must appear in what the user actually typed.
+* Exchange rates are asked for directly, so they never pass through the model.
+* Results are printed by Python, so the user sees the real figures.
+* Anything saved is shown to the user and confirmed first.
+"""
+
+import json
+import re
+
+from aria import account_repository as accounts
+from aria import exchange_rates as rates
+from aria import instrument_repository as instruments
+from aria import journal as journals
+from aria import prompts
+from aria.position_calculator import position_calculator
+
+_NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?|\.\d+")
+_TIME_PATTERN = re.compile(r"\b\d{1,2}:\d{2}\b")
+
+
+def _function(name: str, description: str, properties: dict, required: list[str]) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+            },
+        },
+    }
+
+
+TOOL_SCHEMAS = [
+    _function(
+        "get_status",
+        "Show the account, saved instruments, exchange rates and trades waiting to be closed.",
+        {},
+        [],
+    ),
+    _function(
+        "plan_trade",
+        "Calculate a position size. Unless what_if is true, also create a journal file. "
+        "Exchange rates are handled automatically; never ask for them.",
+        {
+            "symbol": {"type": "string"},
+            "entry": {"type": "number"},
+            "stop": {"type": "number"},
+            "target": {"type": "number"},
+            "strategy": {"type": "string"},
+            "what_if": {
+                "type": "boolean",
+                "description": "True when the user only wants to see the numbers.",
+            },
+        },
+        ["symbol", "entry", "stop", "target"],
+    ),
+    _function(
+        "close_trade",
+        "Record the result of a trade in its journal. Times are UTC HH:MM.",
+        {
+            "trade_id": {"type": "string", "description": "YYMMDD-HHMM, if known"},
+            "opening_price": {"type": "number"},
+            "closing_price": {"type": "number"},
+            "contracts": {"type": "integer"},
+            "opening_time": {"type": "string"},
+            "closing_time": {"type": "string"},
+            "realised_pnl": {
+                "type": "number",
+                "description": "Only if the user stated their platform's P&L.",
+            },
+            "notes": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The user's final thoughts, copied word for word.",
+            },
+        },
+        ["opening_price", "closing_price", "contracts", "opening_time", "closing_time"],
+    ),
+    _function(
+        "get_journal",
+        "Read one trade's journal.",
+        {"trade_id": {"type": "string", "description": "YYMMDD-HHMM"}},
+        ["trade_id"],
+    ),
+    _function(
+        "set_exchange_rate",
+        "Save an exchange rate the user stated: home currency per 1 unit of the currency.",
+        {"currency": {"type": "string"}, "rate": {"type": "number"}},
+        ["currency", "rate"],
+    ),
+    _function(
+        "setup_account",
+        "Create or update the account: size, risk per trade and home currency.",
+        {
+            "account_size": {"type": "number"},
+            "risk_percent": {"type": "number"},
+            "home_currency": {"type": "string"},
+        },
+        [],
+    ),
+    _function(
+        "save_instrument",
+        "Save a futures contract. Margin is per contract in the user's home currency.",
+        {
+            "symbol": {"type": "string"},
+            "name": {"type": "string"},
+            "quote_currency": {"type": "string"},
+            "contract_multiplier": {"type": "number"},
+            "tick_size": {"type": "number"},
+            "margin": {"type": "number"},
+            "commission": {"type": "number"},
+            "slippage_ticks": {"type": "integer"},
+            "exchange": {"type": "string"},
+        },
+        [
+            "symbol",
+            "name",
+            "quote_currency",
+            "contract_multiplier",
+            "tick_size",
+            "margin",
+        ],
+    ),
+]
+
+
+def _normalized_text(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+class ToolRunner:
+    """Run tool requests, checking them against what the user has said."""
+
+    def __init__(self) -> None:
+        self._user_text: list[str] = []
+        self._user_numbers: set[float] = set()
+        self._user_times: set[str] = set()
+
+    def record_user_message(self, text: str) -> None:
+        self._user_text.append(_normalized_text(text))
+        for match in _NUMBER_PATTERN.findall(text):
+            self._user_numbers.add(float(match.replace(",", "")))
+        for match in _TIME_PATTERN.findall(text):
+            hours, minutes = match.split(":")
+            self._user_times.add(f"{int(hours):02d}:{minutes}")
+
+    def _stated_number(self, name: str, value):
+        """Return a number the user stated; refuse anything the model made up."""
+        try:
+            number = prompts.number(str(value).replace(",", ""))
+        except ValueError:
+            raise ValueError(f"{name} must be a number.") from None
+        if abs(number) not in self._user_numbers:
+            raise ValueError(
+                f"The user has not said {name} = {value}. Ask them for it; do not guess."
+            )
+        return number
+
+    def _optional_stated_number(self, name: str, value):
+        return None if value is None else self._stated_number(name, value)
+
+    def _stated_time(self, name: str, value: str, trade_date: str):
+        text = str(value).strip()
+        match = _TIME_PATTERN.fullmatch(text)
+        normalized = None
+        if match:
+            hours, minutes = text.split(":")
+            normalized = f"{int(hours):02d}:{minutes}"
+        if normalized not in self._user_times:
+            raise ValueError(
+                f"The user has not said {name} = {value}. Ask them for it as HH:MM UTC."
+            )
+        return journals.parse_utc_time(normalized, trade_date)
+
+    def _stated_notes(self, notes) -> list[str]:
+        """Keep only the user's own words, so notes are never rewritten by the model."""
+        cleaned = []
+        everything = " ".join(self._user_text)
+        for note in notes or []:
+            text = str(note).strip().removeprefix("- ").strip()
+            if text and _normalized_text(text) not in everything:
+                raise ValueError(
+                    f"Note is not in the user's own words: '{text}'. Copy it word for word."
+                )
+            if text:
+                cleaned.append(text)
+        return cleaned
+
+    def run(self, name: str, arguments: dict | None) -> str:
+        """Run a tool and return its result as JSON for the model."""
+        handler = getattr(self, f"_tool_{name}", None)
+        if handler is None:
+            return json.dumps({"error": f"Unknown tool: {name}"})
+        try:
+            result = handler(**(arguments or {}))
+        except TypeError as error:
+            result = {"error": f"Bad request for {name}: {error}"}
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            result = {"error": str(error)}
+        return json.dumps(result, ensure_ascii=False)
+
+    def _tool_get_status(self) -> dict:
+        account = accounts.retrieve_active_account()
+        home = account["account_currency"] if account else None
+        return {
+            "account": account
+            and {
+                "account_size": account["account_size"],
+                "risk_percent": account["risk_fraction"] * 100,
+                "home_currency": home,
+            },
+            "instruments": [
+                {"symbol": row["symbol"], "name": row["name"]}
+                for row in instruments.list_instruments()
+            ],
+            "exchange_rates": [
+                {
+                    "currency": record["currency"],
+                    "home_per_unit": record["home_per_unit"],
+                    "current": rates.is_fresh(record),
+                }
+                for record in (rates.list_rates(home) if home else [])
+            ],
+            "trades_waiting_to_close": [
+                {
+                    "trade_id": journal["trade_id"],
+                    "symbol": journal["instrument"]["symbol"],
+                    "direction": journal["plan"]["direction"],
+                    "strategy": journal["plan"]["strategy"],
+                }
+                for journal in journals.planned_journals()
+            ],
+        }
+
+    def _tool_plan_trade(
+        self, symbol, entry, stop, target, strategy=None, what_if=False
+    ) -> dict:
+        entry = self._stated_number("entry", entry)
+        stop = self._stated_number("stop", stop)
+        target = self._stated_number("target", target)
+        account = accounts.validate_account()
+        try:
+            instrument = instruments.get_instrument(symbol)
+        except instruments.InstrumentNotFoundError as error:
+            saved = [row["symbol"] for row in instruments.list_instruments()]
+            return {"error": str(error), "saved_instruments": saved}
+        if instrument["instrument_type"] != "futures":
+            raise ValueError("Only futures can be planned for now.")
+
+        rate = prompts.resolve_rate(
+            instrument["quote_currency"], account["account_currency"]
+        )
+        data, summary = position_calculator(
+            account,
+            instrument,
+            {"entry": entry, "stop": stop, "target": target, "quote_to_account_rate": rate},
+        )
+        print(f"\n{summary}\n")
+
+        result = {
+            "shown_to_user": True,
+            "direction": data["direction"],
+            "contracts": data["contracts"],
+            "warning": data["warning"],
+            "journal": None,
+        }
+        if what_if is True or data["contracts"] < 1:
+            return result
+        if not prompts.confirm("Create the journal for this plan?"):
+            result["declined"] = "The user chose not to create a journal."
+            return result
+        path = journals.create_journal(data, strategy=strategy)
+        print(f"Journal created: {path}")
+        result["journal"] = path.name
+        result["trade_id"] = path.name[:11]
+        return result
+
+    def _tool_close_trade(
+        self,
+        opening_price,
+        closing_price,
+        contracts,
+        opening_time,
+        closing_time,
+        trade_id=None,
+        realised_pnl=None,
+        notes=None,
+    ) -> dict:
+        if not trade_id:
+            planned = journals.planned_journals()
+            if len(planned) != 1:
+                return {
+                    "error": "Ask the user which trade to close.",
+                    "trades_waiting_to_close": [j["trade_id"] for j in planned],
+                }
+            trade_id = planned[0]["trade_id"]
+        journal = journals.load_journal(trade_id)
+        date = journal["metadata"]["date"]
+        opening_price = self._stated_number("opening_price", opening_price)
+        closing_price = self._stated_number("closing_price", closing_price)
+        contracts = self._stated_number("contracts", contracts)
+        opened_at = self._stated_time("opening_time", opening_time, date)
+        closed_at = self._stated_time("closing_time", closing_time, date)
+        realised_pnl = self._optional_stated_number("realised_pnl", realised_pnl)
+        if realised_pnl is not None and f"-{abs(realised_pnl):g}" in " ".join(
+            self._user_text
+        ):
+            realised_pnl = -abs(realised_pnl)
+        cleaned_notes = self._stated_notes(notes)
+
+        currency = journal["instrument"]["account_currency"]
+        print(
+            f"\nClosing {trade_id} ({journal['instrument']['symbol']} "
+            f"{journal['plan']['direction']}):\n"
+            f"  Opened {opened_at:%H:%M} UTC at {opening_price}\n"
+            f"  Closed {closed_at:%H:%M} UTC at {closing_price}\n"
+            f"  Contracts: {contracts}"
+        )
+        if realised_pnl is not None:
+            print(f"  Platform P&L: {realised_pnl:.2f} {currency}")
+        for note in cleaned_notes:
+            print(f"  - {note}")
+        if not cleaned_notes:
+            cleaned_notes = prompts.ask_bullets("Final thoughts")
+        rate = None
+        if realised_pnl is None:
+            rate = prompts.resolve_rate(journal["instrument"]["quote_currency"], currency)
+        if not prompts.confirm("Save this to the journal?"):
+            return {"declined": "The user chose not to save this. Ask what to change."}
+
+        closed = journals.close_journal(
+            trade_id,
+            actual_entry=opening_price,
+            exit_price=closing_price,
+            quantity=contracts,
+            opened_at=opened_at,
+            closed_at=closed_at,
+            trader_notes=cleaned_notes,
+            quote_to_account_rate=rate,
+            realised_pnl=realised_pnl,
+        )
+        outcome = closed["result"]
+        source = "from your platform" if realised_pnl is not None else "calculated, estimate"
+        print(
+            f"Trade closed: {outcome['outcome']} | net {outcome['net_pnl']:.2f} "
+            f"{currency} ({source})"
+        )
+        return {"shown_to_user": True, "trade_id": trade_id, "outcome": outcome["outcome"]}
+
+    def _tool_get_journal(self, trade_id) -> dict:
+        return journals.load_journal(trade_id)
+
+    def _tool_set_exchange_rate(self, currency, rate) -> dict:
+        rate = self._stated_number("rate", rate)
+        account = accounts.validate_account()
+        saved = rates.save_rate(currency, account["account_currency"], rate)
+        print(
+            f"Saved 1 {saved['currency']} = {saved['home_per_unit']:g} "
+            f"{saved['home_currency']}."
+        )
+        return {"saved": True}
+
+    def _tool_setup_account(
+        self, account_size=None, risk_percent=None, home_currency=None
+    ) -> dict:
+        size = self._optional_stated_number("account_size", account_size)
+        risk = self._optional_stated_number("risk_percent", risk_percent)
+        existing = accounts.retrieve_active_account()
+        if existing is None and (size is None or risk is None or not home_currency):
+            return {
+                "error": "A new account needs its size, risk percent and home currency. "
+                "Ask the user for what is missing."
+            }
+        print(
+            f"\nAccount: size {size if size is not None else 'unchanged'}, "
+            f"risk {risk if risk is not None else 'unchanged'}%, "
+            f"home currency {home_currency or 'unchanged'}"
+        )
+        if not prompts.confirm("Save this?"):
+            return {"declined": "The user chose not to save this."}
+        fraction = None if risk is None else risk / 100
+        if existing is None:
+            accounts.create_account(
+                account_size=size,
+                risk_fraction=fraction,
+                leverage=1,
+                account_currency=home_currency,
+            )
+        else:
+            accounts.update_account(
+                account_size=size,
+                risk_fraction=fraction,
+                account_currency=home_currency,
+            )
+        print("Account saved.")
+        return {"saved": True}
+
+    def _tool_save_instrument(
+        self,
+        symbol,
+        name,
+        quote_currency,
+        contract_multiplier,
+        tick_size,
+        margin,
+        commission=0,
+        slippage_ticks=0,
+        exchange=None,
+    ) -> dict:
+        account = accounts.validate_account()
+        contract_multiplier = self._stated_number("contract_multiplier", contract_multiplier)
+        tick_size = self._stated_number("tick_size", tick_size)
+        margin = self._stated_number("margin", margin)
+        if commission:
+            commission = self._stated_number("commission", commission)
+        if slippage_ticks:
+            slippage_ticks = self._stated_number("slippage_ticks", slippage_ticks)
+        home = account["account_currency"]
+        print(
+            f"\n{str(symbol).upper()}: {name}, priced in {str(quote_currency).upper()}\n"
+            f"  Multiplier {contract_multiplier}, tick size {tick_size}\n"
+            f"  Margin {margin} {home} per contract, commission {commission}, "
+            f"slippage {slippage_ticks} ticks"
+        )
+        if not prompts.confirm("Save this instrument?"):
+            return {"declined": "The user chose not to save this."}
+        saved = instruments.save_futures_instrument(
+            symbol=symbol,
+            name=name,
+            quote_currency=quote_currency,
+            contract_multiplier=contract_multiplier,
+            tick_size=tick_size,
+            initial_margin=margin,
+            initial_margin_currency=home,
+            commission_round_turn_quote=commission,
+            slippage_ticks=slippage_ticks,
+            exchange=exchange,
+        )
+        print(f"Saved {saved['symbol']}.")
+        return {"saved": True}
