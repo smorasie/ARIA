@@ -23,11 +23,37 @@ deterministic Python code rather than by an AI model.
 
 ## Current status
 
-Phase 1 — Trade planning in the terminal. See [docs/PHASES.md](docs/PHASES.md)
-for the full roadmap.
+Phase 2 — Trade journal. See [docs/PHASES.md](docs/PHASES.md) for the full roadmap.
 
-ARIA has no user interface yet. The calculator, database and account profile
-are implemented and tested, but they can only be used from Python for now.
+ARIA can size futures positions and keep the journal from the terminal. AI
+features are not connected yet.
+
+## Using ARIA
+
+Set up your account and contract once. The example values below are made up; use
+your broker's figures.
+
+```bash
+.venv/bin/aria setup --account-size 10000 --risk-percent 1 --currency GBP
+.venv/bin/aria instrument add TEST --name "Example Future" --quote-currency EUR \
+    --multiplier 1 --tick-size 1 --margin 500 --commission 2 --slippage-ticks 2
+```
+
+Size a position. This creates `data/user/YYMMDD-HHMM-{instrument}.json`, using UTC
+time. `--rate` is the account currency per 1 unit of the contract's currency.
+
+```bash
+.venv/bin/aria plan TEST --entry 20000 --stop 20020 --target 19950 --rate 0.8
+```
+
+Add `--no-journal` to only calculate, or `--notes` to also enter your analysis.
+
+Record the result when the trade is closed. ARIA asks for the prices, times, P&L
+and your final thoughts.
+
+```bash
+.venv/bin/aria close
+```
 
 ## Development setup
 
@@ -54,6 +80,9 @@ aria/
 │       ├── local/database.py   # SQLite setup and migrations
 │       ├── sql/                # schema, migrations and demo data
 │       ├── account_repository.py
+│       ├── cli.py              # terminal commands
+│       ├── instrument_repository.py
+│       ├── journal.py          # journal files
 │       ├── logging_config.py
 │       ├── main.py
 │       └── position_calculator.py
