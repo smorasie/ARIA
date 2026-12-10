@@ -2,8 +2,10 @@
 
 import argparse
 import sys
+from datetime import datetime, timezone
 
 from aria import account_repository as accounts
+from aria import analysis
 from aria import assistant
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
@@ -240,6 +242,41 @@ def _close(args) -> int:
     return 0
 
 
+def _skip(args) -> int:
+    trade_id = args.trade_id or _choose_open_trade()
+    note = args.reason or prompts.ask_optional("Why not? ")
+    journals.mark_not_taken(trade_id, note)
+    print(f"Trade {trade_id} marked as not taken. It won't count in your results.")
+    return 0
+
+
+def _report_period(args) -> analysis.Period:
+    today = datetime.now(timezone.utc).date()
+    if args.last_month:
+        return analysis.last_month(today)
+    if args.month:
+        try:
+            parsed = datetime.strptime(args.month, "%Y-%m")
+        except ValueError:
+            raise ValueError("Month must look like YYYY-MM, such as 2026-11.") from None
+        return analysis.month_period(parsed.year, parsed.month)
+    if args.days:
+        return analysis.last_days(args.days, today)
+    return analysis.ALL_TIME
+
+
+def _stats(args) -> int:
+    account = accounts.retrieve_active_account()
+    report, _ = analysis.build_report(
+        analysis.load_journal_data(),
+        _report_period(args),
+        home_currency=account["account_currency"] if account else None,
+        account_type=args.account_type,
+    )
+    print(report)
+    return 0
+
+
 def _chat(args) -> int:
     account = accounts.retrieve_active_account()
     if account is None:
@@ -338,6 +375,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="home currency per 1 unit of the contract's currency",
     )
     close.set_defaults(handler=_close)
+
+    skip = commands.add_parser("skip", help="mark a plan as not taken")
+    skip.add_argument("trade_id", nargs="?")
+    skip.add_argument("--reason")
+    skip.set_defaults(handler=_skip)
+
+    stats = commands.add_parser("stats", help="show expectancy and what works best")
+    period = stats.add_mutually_exclusive_group()
+    period.add_argument("--last-month", action="store_true")
+    period.add_argument("--month", help="a month such as 2026-11")
+    period.add_argument("--days", type=int, help="the last number of days")
+    stats.add_argument("--account-type", help="only this type, such as paper")
+    stats.set_defaults(handler=_stats)
     return parser
 
 

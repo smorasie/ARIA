@@ -410,6 +410,8 @@ def test_no_order_placing_tool_exists():
         "plan_trade",
         "close_trade",
         "get_journal",
+        "mark_not_taken",
+        "show_performance",
         "set_exchange_rate",
         "setup_account",
         "save_instrument",

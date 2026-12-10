@@ -1,7 +1,8 @@
 """Trade journal files: one JSON file per trade, named YYMMDD-HHMM-{symbol}.json.
 
-A journal is created as ``planned`` when a position is sized, and becomes ``closed``
-when the trade's results are recorded. All times are UTC.
+A journal is created as ``planned`` when a position is sized. It becomes ``closed``
+when the trade's results are recorded, or ``not_taken`` if the user decides against
+the trade. All times are UTC.
 """
 
 import json
@@ -17,6 +18,7 @@ JOURNAL_DIR = DATA_DIR
 
 STATUS_PLANNED = "planned"
 STATUS_CLOSED = "closed"
+STATUS_NOT_TAKEN = "not_taken"
 
 _TRADE_ID_PATTERN = re.compile(r"\d{6}-\d{4}")
 _JOURNAL_GLOB = "[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-*.json"
@@ -196,6 +198,13 @@ def _dump(journal: dict) -> str:
     return json.dumps(journal, indent=2, ensure_ascii=False) + "\n"
 
 
+def _replace_file(path: Path, journal: dict) -> None:
+    """Replace a file in one step so a crash cannot leave a half-written journal."""
+    temporary_path = path.with_name(f".{path.name}.tmp")
+    temporary_path.write_text(_dump(journal), encoding="utf-8")
+    os.replace(temporary_path, path)
+
+
 def create_journal(data: dict, *, now: datetime | None = None, **details) -> Path:
     """Write a new planned journal and return its path; never replaces a file."""
     if data.get("contracts", 0) < 1:
@@ -231,10 +240,15 @@ def load_journal(trade_id: str) -> dict:
     return json.loads(journal_path(trade_id).read_text(encoding="utf-8"))
 
 
+def journal_paths() -> list[Path]:
+    """Return every journal file, oldest first. Subfolders are not included."""
+    return sorted(Path(JOURNAL_DIR).glob(_JOURNAL_GLOB))
+
+
 def planned_journals() -> list[dict]:
     """Return journals still waiting to be closed, oldest first."""
     journals = []
-    for path in sorted(Path(JOURNAL_DIR).glob(_JOURNAL_GLOB)):
+    for path in journal_paths():
         journal = json.loads(path.read_text(encoding="utf-8"))
         if journal.get("execution", {}).get("status") == STATUS_PLANNED:
             journals.append(journal)
@@ -357,8 +371,21 @@ def close_journal(
     journal["review"]["followed_plan"] = followed_plan
     journal["review"]["trader_notes"] = list(trader_notes or [])
 
-    # Replace the file in one step so a crash cannot leave a half-written journal.
-    temporary_path = path.with_name(f".{path.name}.tmp")
-    temporary_path.write_text(_dump(journal), encoding="utf-8")
-    os.replace(temporary_path, path)
+    _replace_file(path, journal)
+    return journal
+
+
+def mark_not_taken(trade_id: str, note: str | None = None) -> dict:
+    """Record that a planned trade was not opened, so results leave it out."""
+    path = journal_path(trade_id)
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    status = journal["execution"]["status"]
+    if status != STATUS_PLANNED:
+        raise JournalStateError(
+            f"Trade {trade_id} is '{status}', so it cannot be marked as not taken."
+        )
+    journal["execution"]["status"] = STATUS_NOT_TAKEN
+    if note and note.strip():
+        journal["review"]["trader_notes"].append(note.strip())
+    _replace_file(path, journal)
     return journal

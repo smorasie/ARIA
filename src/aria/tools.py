@@ -12,6 +12,7 @@ import json
 import re
 
 from aria import account_repository as accounts
+from aria import analysis
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
@@ -88,6 +89,26 @@ TOOL_SCHEMAS = [
         "Read one trade's journal.",
         {"trade_id": {"type": "string", "description": "YYMMDD-HHMM"}},
         ["trade_id"],
+    ),
+    _function(
+        "mark_not_taken",
+        "Record that the user decided not to take a planned trade.",
+        {
+            "trade_id": {"type": "string", "description": "YYMMDD-HHMM, if known"},
+            "reason": {"type": "string", "description": "The user's words, if they gave a reason."},
+        },
+        [],
+    ),
+    _function(
+        "show_performance",
+        "Show expectancy, win rate and which strategy and time work best, from the journals.",
+        {
+            "period": {
+                "type": "string",
+                "description": "The period in the user's words, such as last month or November.",
+            }
+        },
+        [],
     ),
     _function(
         "set_exchange_rate",
@@ -355,6 +376,39 @@ class ToolRunner:
             f"{currency} ({source})"
         )
         return {"shown_to_user": True, "trade_id": trade_id, "outcome": outcome["outcome"]}
+
+    def _tool_mark_not_taken(self, trade_id=None, reason=None) -> dict:
+        if not trade_id:
+            planned = journals.planned_journals()
+            if len(planned) != 1:
+                return {
+                    "error": "Ask the user which trade they mean."
+                    if planned
+                    else "No planned trades are waiting.",
+                    "trades_waiting_to_close": [j["trade_id"] for j in planned],
+                }
+            trade_id = planned[0]["trade_id"]
+        journal = journals.load_journal(trade_id)
+        notes = self._stated_notes([reason] if reason else [])
+        print(
+            f"\nPlan {trade_id}: {journal['instrument']['symbol']} "
+            f"{journal['plan']['direction']}, {journal['plan']['strategy'] or 'no strategy given'}"
+        )
+        if not prompts.confirm("Mark this plan as not taken?"):
+            return {"declined": "The user chose not to change it."}
+        journals.mark_not_taken(trade_id, notes[0] if notes else None)
+        print(f"Plan {trade_id} marked as not taken.")
+        return {"shown_to_user": True, "not_taken": trade_id}
+
+    def _tool_show_performance(self, period=None) -> dict:
+        account = accounts.retrieve_active_account()
+        report, count = analysis.build_report(
+            analysis.load_journal_data(),
+            analysis.period_from_text(period),
+            home_currency=account["account_currency"] if account else None,
+        )
+        print(f"\n{report}\n")
+        return {"shown_to_user": True, "report": True, "trades": count}
 
     def _tool_get_journal(self, trade_id) -> dict:
         return journals.load_journal(trade_id)
