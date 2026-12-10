@@ -2,50 +2,64 @@
 
 AI Research & Investment Assistant.
 
-ARIA is a local AI-assisted trading project designed to help with
-trade planning, position sizing, risk management, journaling and
-trade analysis.
+ARIA is a local, terminal-based assistant for trade planning, position
+sizing, risk management, journaling and trade analysis.
 
-The project is being developed incrementally, starting with a small
-core and expanding its capabilities over time.
+## ARIA never trades
 
-## Current Status
+ARIA is for analysis only. It does not place, change or cancel orders, and it
+will never connect to a broker's order-placement functions. Every trading
+decision and every order stays with the user.
 
-Phase 0 — Foundation
+## What ARIA is for
 
-Current sprint:
+- **Position sizing:** how many contracts or units to trade within the risk limit
+- **Performance:** what the expectancy of a strategy is
+- **Pattern review:** which strategy works best at which time, based on past trades
+- **Deeper analysis:** sending selected data to Claude Code and Codex
 
-- Sprint 0.1 — Repository & Local Development Setup
+Calculations such as position sizing, risk and expectancy are performed by
+deterministic Python code rather than by an AI model.
 
-The initial version of ARIA focuses on establishing the project
-foundation. Trading functionality will be developed in later phases.
+## Current status
 
-## Initial Core
+Phase 1 — Trade planning in the terminal. See [docs/PHASES.md](docs/PHASES.md)
+for the full roadmap.
 
-The initial ARIA core will focus on:
+ARIA has no user interface yet. The calculator, database and account profile
+are implemented and tested, but they can only be used from Python for now.
 
-- Trade planning
-- Position-size calculations
-- Risk calculations
-- Trade journaling
-- User-provided analysis and comments
-- AI-assisted interpretation and analysis
+## Development setup
 
-Calculations such as position sizing and risk will be performed by
-deterministic Python code rather than by the AI model.
+Requires Python 3.12 or newer.
 
-## Repository Structure
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pytest
+```
+
+## Repository structure
 
 ```text
 aria/
 ├── data/
-│   ├── dummy/
+│   ├── dummy/                  # synthetic data for development and testing
+│   ├── user/                   # local personal data, ignored by Git
 │   └── README.md
 ├── docs/
+│   └── PHASES.md               # project roadmap
 ├── src/
 │   └── aria/
+│       ├── local/database.py   # SQLite setup and migrations
+│       ├── sql/                # schema, migrations and demo data
+│       ├── account_repository.py
+│       ├── logging_config.py
+│       ├── main.py
+│       └── position_calculator.py
 ├── tests/
 ├── .env.example
 ├── .gitignore
 ├── pyproject.toml
 └── README.md
+```
