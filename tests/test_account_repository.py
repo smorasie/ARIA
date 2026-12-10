@@ -80,7 +80,7 @@ def test_create_account_rejects_omitted_required_fields(personal_database, field
     }
     del values[field]
 
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError, match=field):
         accounts.create_account(**values)
 
 
@@ -100,6 +100,26 @@ def test_create_account_rejects_omitted_required_fields(personal_database, field
 def test_create_account_rejects_invalid_values(personal_database, field, value):
     with pytest.raises(ValueError):
         _create_account(**{field: value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("account_size", 0),
+        ("risk_fraction", 1.01),
+        ("leverage", 0),
+        ("account_currency", "USÉ"),
+    ],
+)
+def test_update_rejects_invalid_values_without_changing_profile(
+    personal_database, field, value
+):
+    original = _create_account()
+
+    with pytest.raises(ValueError):
+        accounts.update_account(**{field: value})
+
+    assert accounts.retrieve_active_account() == original
 
 
 def test_create_account_rejects_a_second_profile(personal_database):

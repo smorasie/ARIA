@@ -122,10 +122,10 @@ def delete_account(account_id: int) -> bool:
 
 
 def create_account(
-    account_size: int | float,
-    risk_fraction: float,
-    leverage: int | float,
-    account_currency: str,
+    account_size: int | float | None = None,
+    risk_fraction: float | None = None,
+    leverage: int | float | None = None,
+    account_currency: str | None = None,
 ) -> dict[str, object]:
     """Create and return the installation's single account profile.
 
