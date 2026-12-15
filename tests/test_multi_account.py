@@ -967,3 +967,49 @@ def test_an_old_profile_without_journals_is_finished_not_guessed(folder):
 
     drive(script)
     assert accounts.list_accounts() == []
+
+
+# ------------------------------------------------------- found in manual testing
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "can you please analyse m trades?",
+        "full analysis please",
+        "analyze all of my trades",
+        "how many trades do you have",
+    ],
+)
+def test_analysis_requests_are_answered_by_python(text):
+    assert assistant.is_report_request(text)
+
+
+def test_the_model_cannot_invent_a_period(three, capsys):
+    _journal(three["paper"], net=7.0)
+    runner = ToolRunner(three["paper"]["account_key"])
+    runner.record_user_message("show me everything")
+
+    runner.run("show_performance", {"period": "last 30 days"})
+
+    assert "PAPER · Main, All trades" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "claim",
+    ["I've reset the analysis.", "I have removed the account.", "It has been deleted."],
+)
+def test_a_false_claim_of_a_reset_is_corrected(three, claim):
+    class Model:
+        def chat(self, *args, **kwargs):
+            return {"content": claim}
+
+    conversation = assistant.Conversation(Model(), ToolRunner(three["paper"]["account_key"]))
+
+    assert conversation.send("tidy up please").endswith(assistant.NOT_CHANGED_NOTE)
+
+
+def test_an_unknown_command_never_reaches_the_model(three):
+    conversation = assistant.Conversation(NoModel(), ToolRunner(three["paper"]["account_key"]))
+
+    assert conversation.send("/frobnicate") == assistant.UNKNOWN_COMMAND
