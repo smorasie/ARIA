@@ -187,6 +187,7 @@ Dialog, ChoiceDialog { align: center middle; background: black 70%; }
 .-short #dialog .buttons, .-tiny #dialog .buttons { margin-top: 0; }
 .-tall #dialog Input { border: round $line; background: $background; height: 3; }
 .-tall #dialog Input:focus { border: round $accent; }
+AccountDialog.-tall #dialog Label { margin-top: 0; }
 #dialog .error { height: auto; color: $error; display: none; }
 #dialog .error.-shown { display: block; }
 #dialog .buttons { height: auto; margin-top: 1; align-horizontal: right; }

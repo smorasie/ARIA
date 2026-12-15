@@ -87,9 +87,12 @@ def accounts_summary(current: str | None = None) -> str:
             f"risk {account['risk_fraction'] * 100:g}%, "
             f"margin cap {account['max_margin_fraction'] * 100:g}%"
         )
+        start = account["start_balance"]
+        started = "" if start is None else f"Started {start:,.2f} {currency}, "
+        lines.append(f"  {started}{accounts.change_text(account)}")
         if view.summary:
             lines.append(
-                f"  {view.summary.trades} closed, net {view.summary.total:+,.2f} {currency}"
+                f"  {view.summary.trades} closed, all-time trade net {view.summary.total:+,.2f} {currency}"
             )
         else:
             lines.append("  No closed trades")

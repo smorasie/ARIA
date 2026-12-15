@@ -66,14 +66,16 @@ def _setup(args) -> int:
         name = args.name
         if not name and not (args.account_size and risk_fraction and args.currency):
             name = input("Your name: ").strip() or None
+        size = args.account_size or prompts.ask_number("Account size")
         account = accounts.create_account(
+            start_balance=args.start_balance or size,
             kind=args.kind or prompts.ask_until_valid("Paper or live?", accounts.clean_kind),
             label=args.label or "Main",
             max_margin_fraction=(
                 float(prompts.DEFAULT_MARGIN_PERCENT) / 100 if margin is None else margin
             ),
             user_name=name,
-            account_size=args.account_size or prompts.ask_number("Account size"),
+            account_size=size,
             risk_fraction=risk_fraction or prompts.ask_number("Risk per trade (%)") / 100,
             leverage=args.leverage or 1,
             account_currency=args.currency or input("Home currency: ").strip(),
@@ -91,6 +93,7 @@ def _setup(args) -> int:
         account = accounts.update_account(
             account_key=key,
             label=args.label,
+            start_balance=args.start_balance,
             max_margin_fraction=margin,
             account_size=args.account_size,
             risk_fraction=risk_fraction,
@@ -104,7 +107,8 @@ def _setup(args) -> int:
         print("Account updated.")
     print(
         f"{accounts.display_name(account)} | "
-        f"margin cap {account['max_margin_fraction'] * 100:g}%"
+        f"margin cap {account['max_margin_fraction'] * 100:g}% | "
+        f"{accounts.change_text(account)} since the start"
     )
     print(
         f"{account['account_size']:,.2f} {account['account_currency']} | "
@@ -331,6 +335,7 @@ def _close(args) -> int:
         f"net {result['net_pnl']:.2f} {currency} ({source})"
     )
     print(f"Journal updated: {journals.journal_path(trade_id)}")
+    print(prompts.balance_hint(account))
     return 0
 
 
@@ -452,7 +457,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--margin-cap", type=_argument_number, help="most of the account to use as margin, in %%"
     )
     setup.add_argument("--name", help="your name")
-    setup.add_argument("--account-size", type=_argument_number)
+    setup.add_argument("--account-size", type=_argument_number, help="the balance now")
+    setup.add_argument(
+        "--start-balance", type=_argument_number, help="what the account started with"
+    )
     setup.add_argument("--risk-percent", type=_argument_number)
     setup.add_argument("--leverage", type=_argument_number)
     setup.add_argument(

@@ -599,7 +599,7 @@ def test_a_chat_without_an_account_does_nothing(three):
 
 def test_asking_for_a_live_account_adds_one_and_keeps_the_chats(folder, answers):
     paper = _account("paper", "Main", size=5000)
-    answers("live", "US", "GBP", "21000", "1", "30")
+    answers("live", "US", "GBP", "20000", "21000", "1", "30")
     conversation = assistant.Conversation(NoModel())
 
     reply = conversation.send("can I setup my live account?")
@@ -784,12 +784,13 @@ def test_first_run_creates_accounts_from_the_journals(folder, size):
         await until(lambda: _ready(app, AccountDialog))
         await pilot.pause()
         form = app.screen
-        for selector in ("#kind", "#label", "#currency", "#size", "#risk", "#margin", "#save"):
+        for selector in ("#kind", "#label", "#currency", "#start", "#size", "#risk", "#margin", "#save"):
             region = form.query_one(selector).region
             assert region.height and form.region.contains_region(region), selector
         assert form.query_one("#label", Input).value == "US"
         assert form.query_one("#size", Input).value == ""
-        assert app.focused is form.query_one("#size", Input)
+        assert app.focused is form.query_one("#start", Input)
+        form.query_one("#start", Input).value = "20000"
         form.query_one("#size", Input).value = "21000"
         form.query_one("#margin", Input).focus()
         await pilot.press("enter")
@@ -1013,3 +1014,57 @@ def test_an_unknown_command_never_reaches_the_model(three):
     conversation = assistant.Conversation(NoModel(), ToolRunner(three["paper"]["account_key"]))
 
     assert conversation.send("/frobnicate") == assistant.UNKNOWN_COMMAND
+
+
+# -------------------------------------------------------------- start balance
+
+
+@pytest.mark.parametrize(
+    ("start", "now", "change", "words"),
+    [
+        (20_000, 21_000, 1000, "earned +1,000.00 GBP (+5.00%)"),
+        (5000, 4638, -362, "lost -362.00 GBP (-7.24%)"),
+        (10_000, 10_020.58, 20.58, "earned +20.58 GBP (+0.21%)"),
+        (10_000, 10_000, 0, "unchanged +0.00 GBP (+0.00%)"),
+        (None, 10_000, None, "no start balance set"),
+    ],
+)
+def test_earned_or_lost_is_measured_from_the_start_balance(folder, start, now, change, words):
+    account = accounts.create_account(
+        account_size=now, risk_fraction=0.01, leverage=1, account_currency="GBP",
+        kind="paper", max_margin_fraction=0.5, start_balance=start,
+    )
+
+    assert accounts.change_since_start(account) == change
+    assert accounts.change_text(account) == words
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), True])
+def test_bad_start_balances_are_refused(three, value):
+    with pytest.raises(ValueError):
+        accounts.update_account(start_balance=value, account_key=three["us"]["account_key"])
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("my start balance is 5000", {"start_balance": "5000"}),
+        ("starting balance was £20,000", {"start_balance": "20000"}),
+        ("start balance = 10000", {"start_balance": "10000"}),
+        ("my account started with 5000", {"start_balance": "5000"}),
+        ("my starting balance is 5k", {}),
+        ("starting long at 6800", {}),
+    ],
+)
+def test_a_start_balance_never_overwrites_the_balance_now(text, expected):
+    assert assistant.saved_details_update(text) == expected
+
+
+def test_start_balance_can_be_set_in_chat(three, answers):
+    answers("y")
+    key = three["twr"]["account_key"]
+
+    assistant.Conversation(NoModel(), ToolRunner(key)).send("my start balance is 6000")
+
+    account = accounts.retrieve_active_account(key)
+    assert (account["start_balance"], account["account_size"]) == (6000, 5000)

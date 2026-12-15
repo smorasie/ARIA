@@ -135,10 +135,12 @@ TOOL_SCHEMAS = [
     ),
     _function(
         "setup_account",
-        "Update this chat's account: size, risk or home currency. Also the user's name.",
+        "Update this chat's account: size, start balance, risk or home currency. "
+        "Also the user's name.",
         {
             "user_name": {"type": "string"},
-            "account_size": {"type": "number"},
+            "account_size": {"type": "number", "description": "The balance now."},
+            "start_balance": {"type": "number", "description": "What the account started with."},
             "risk_percent": {"type": "number"},
             "home_currency": {"type": "string"},
         },
@@ -308,6 +310,8 @@ class ToolRunner:
                 "paper_or_live": account["kind"],
                 "margin_cap_percent": account["max_margin_fraction"] * 100,
                 "account_size": account["account_size"],
+                "start_balance": account["start_balance"],
+                "earned_or_lost_since_start": accounts.change_since_start(account),
                 "risk_percent": account["risk_fraction"] * 100,
                 "home_currency": home,
                 "name": account["user_name"],
@@ -459,6 +463,7 @@ class ToolRunner:
             f"Trade closed: {outcome['outcome']} | net {outcome['net_pnl']:.2f} "
             f"{currency} ({source})"
         )
+        console.show(prompts.balance_hint(account))
         return {"shown_to_user": True, "trade_id": trade_id, "outcome": outcome["outcome"]}
 
     def _tool_mark_not_taken(self, trade_id=None, reason=None) -> dict:
@@ -555,10 +560,16 @@ class ToolRunner:
         return {"saved": True}
 
     def _tool_setup_account(
-        self, account_size=None, risk_percent=None, home_currency=None, user_name=None
+        self,
+        account_size=None,
+        risk_percent=None,
+        home_currency=None,
+        user_name=None,
+        start_balance=None,
     ) -> dict:
         size = self._optional_stated_number("account_size", account_size)
         risk = self._optional_stated_number("risk_percent", risk_percent)
+        start = self._optional_stated_number("start_balance", start_balance)
         existing = self.account()
         if existing is None and (size is None or risk is None or not home_currency):
             return {
@@ -567,6 +578,7 @@ class ToolRunner:
             }
         changes = {
             "Account size": size,
+            "Start balance": start,
             "Risk per trade": None if risk is None else f"{risk}%",
             "Home currency": home_currency and str(home_currency).upper(),
             "Name": user_name,
@@ -591,6 +603,7 @@ class ToolRunner:
             )
             created = accounts.create_account(
                 kind=kind,
+                start_balance=size if start is None else start,
                 max_margin_fraction=margin,
                 account_size=size,
                 risk_fraction=fraction,
@@ -602,6 +615,7 @@ class ToolRunner:
         else:
             accounts.update_account(
                 account_key=existing["account_key"],
+                start_balance=start,
                 account_size=size,
                 risk_fraction=fraction,
                 account_currency=home_currency,
