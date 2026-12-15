@@ -431,13 +431,26 @@ class AriaApp(App):
 
     async def _restore_accounts(self) -> None:
         found = accounts.archived_accounts()
-        if not found:
-            self.notify("No account is archived.")
+        kept = await asyncio.to_thread(account_admin.returnable_journals)
+        if not found and not kept:
+            self.notify("No account is archived, and no journals from a reset are waiting to come back.")
             return
         options = [(a["account_key"], accounts.display_name(a)) for a in found]
-        if keys := await self.push_screen_wait(SelectDialog(" Restore accounts ", options)):
+        options += [(folder.ref, folder.title) for folder in kept]
+        title = " Restore " if kept else " Restore accounts "
+        if not (chosen := await self.push_screen_wait(SelectDialog(title, options))):
+            return
+        refs = {folder.ref for folder in kept}
+        if keys := [value for value in chosen if value not in refs]:
             account_admin.restore(keys)
             self.notify("Restored. Its chats are under Closed: select one to reopen it.")
+        if folders := [value for value in chosen if value in refs]:
+            result = account_admin.bring_back(folders)
+            self._accounts_changed()
+            self.notify(result.text, markup=False)
+            if result.to_assign:
+                found_back = journal_scan.Scan(read=result.moved, groups=result.to_assign)
+                await self._review(found_back, accounts.saved_user_name())
 
     async def _ask_fate(
         self, title: str, intro: str, keep: str, delete: str
@@ -538,8 +551,12 @@ class AriaApp(App):
             options.append(("review", f"Review unassigned journals ({found.unassigned})"))
         if accounts.list_accounts():
             options.append(("/archive", "Archive accounts"))
+        kept = await asyncio.to_thread(account_admin.returnable_journals)
         if accounts.archived_accounts():
-            options.append(("/restore", "Restore archived accounts"))
+            label = "Restore archived accounts" + (" or reset journals" if kept else "")
+            options.append(("/restore", label))
+        elif kept:
+            options.append(("/restore", "Bring back journals kept by a reset"))
         options.append(("/reset", "Reset: erase accounts"))
         preselect = current["account_key"] if current else None
         intro = "Each chat works on one account."

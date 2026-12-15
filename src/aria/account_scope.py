@@ -34,7 +34,8 @@ _NEW_ACCOUNT = re.compile(
 
 _ADMIN_REQUEST = re.compile(
     r"\b(?:remove|delete|erase|wipe|archive|unarchive|restore|reset|get rid of)"
-    r"(?: (?!journals?\b|plans?\b|trades?\b)[\w-]+){0,4} accounts?\b",
+    r"(?: (?!journals?\b|plans?\b|trades?\b)[\w-]+){0,4} accounts?\b"
+    r"|\b(?:restore|unarchive|bring back|get back)(?: (?:my|the|reset|archived|old))* journals\b",
     re.IGNORECASE,
 )
 

@@ -316,7 +316,7 @@ ACCOUNT_COMMANDS = ("/accounts", "/archive", "/restore", "/reset")
 ADMIN_REPLY = (
     "I can't do that from chat, so nothing was changed. You can do it yourself: press F3, "
     "or type /archive, /restore or /reset on its own in the app. In a terminal use: "
-    "aria account archive, restore or reset."
+    "aria account archive, restore, restore-journals or reset."
 )
 UNKNOWN_COMMAND = "I don't know that command, so nothing was changed."
 _UNKNOWN_CALL = re.compile(r'(?:```(?:json)?\s*)?\{\s*"name"\s*:.*\}(?:\s*```)?', re.DOTALL)

@@ -4,7 +4,9 @@ Only the F3 menu, typed app commands and ``aria account`` call this module. No c
 does, so the model can never archive or erase anything.
 """
 
+import json
 import os
+import re
 import shutil
 import sqlite3
 from collections import Counter
@@ -13,11 +15,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from aria import account_repository as accounts
-from aria import chats
+from aria import chats, journal_scan
 from aria import journal as journals
 from aria import rules
 
 RESET_ALL_PHRASE = "reset all"
+_STAMP = re.compile(r"\d{6}-\d{6}-\d{6}")
 
 
 @dataclass(frozen=True)
@@ -247,5 +250,138 @@ def reset(
 def result_text(plan: ResetPlan, result: ResetResult) -> str:
     text = f"Reset done: {_count(len(plan.selected), 'account')} erased."
     if result.archive_folder:
-        text += f" Journals are in archive/{result.archive_folder.name}/."
+        text += (
+            f" Journals are in archive/{result.archive_folder.name}/. "
+            "Bring them back with /restore, or aria account restore-journals."
+        )
     return text
+
+
+@dataclass(frozen=True)
+class KeptFolder:
+    """One account's journals, as a reset put them in the archive."""
+
+    stamp: str
+    name: str
+    ready: tuple[Path, ...]  # not in the journal folder, so they can come back
+    already_back: int
+    other_versions: int  # a different journal with that trade ID is in the way
+
+    @property
+    def ref(self) -> str:
+        return f"{self.stamp}/{self.name}"
+
+    @property
+    def title(self) -> str:
+        try:
+            when = f"{datetime.strptime(self.stamp[:13], '%y%m%d-%H%M%S'):%d %b %H:%M} UTC"
+        except ValueError:
+            when = self.stamp
+        return f"Journals: {self.name}, reset {when} ({len(self.ready)})"
+
+
+def _without_account(path: Path) -> dict | None:
+    try:
+        journal = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(journal, dict) or not isinstance(journal.get("metadata"), dict):
+        return None
+    journal["metadata"].pop("account_id", None)
+    return journal
+
+
+def _real_folders(folder: Path) -> list[Path]:
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    return sorted(
+        (path for path in folder.iterdir() if path.is_dir() and not path.is_symlink()),
+        key=lambda path: path.name,
+    )
+
+
+def kept_journals() -> list[KeptFolder]:
+    """Return what resets kept, newest reset first. Nothing is changed."""
+    home = Path(journals.JOURNAL_DIR)
+    here = {journals.id_in_name(path.name): path for path in journals.journal_paths()}
+    found = []
+    for stamped in reversed(_real_folders(home / "archive")):
+        if not _STAMP.fullmatch(stamped.name):
+            continue
+        for folder in _real_folders(stamped):
+            ready, back, clashes = [], 0, 0
+            for path in sorted(folder.glob("*.json")):
+                trade_id = journals.id_in_name(path.name)
+                if trade_id is None or path.is_symlink() or not path.is_file():
+                    continue
+                if (current := here.get(trade_id)) is None:
+                    ready.append(path)
+                elif current.name == path.name and (
+                    (kept := _without_account(path)) is not None
+                    and kept == _without_account(current)
+                ):
+                    back += 1
+                else:
+                    clashes += 1
+            found.append(KeptFolder(stamped.name, folder.name, tuple(ready), back, clashes))
+    return found
+
+
+def returnable_journals() -> list[KeptFolder]:
+    return [folder for folder in kept_journals() if folder.ready]
+
+
+@dataclass(frozen=True)
+class BroughtBack:
+    moved: int
+    left: tuple[str, ...]
+    to_assign: list[journal_scan.Group]  # only these are asked about, not older unassigned ones
+
+    @property
+    def text(self) -> str:
+        text = f"{_count(self.moved, 'journal')} brought back."
+        if self.left:
+            text += f" {len(self.left)} left in the archive: {'; '.join(self.left[:3])}"
+            if len(self.left) > 3:
+                text += f"; and {len(self.left) - 3} more"
+        return text
+
+
+def bring_back(refs: list[str]) -> BroughtBack:
+    """Move kept journals back. Never replaces a file."""
+    home = Path(journals.JOURNAL_DIR)
+    moved, left, came_from = [], [], {}
+    with journals.write_lock():
+        chosen = [folder for folder in kept_journals() if folder.ref in refs]
+        for folder in chosen:
+            for path in folder.ready:
+                # Checked again, as two resets can have kept the same trade.
+                if any(home.glob(f"{journals.id_in_name(path.name)}-*.json")):
+                    left.append(f"{path.name}: that trade is already there")
+                    continue
+                target = home / path.name
+                try:
+                    os.rename(path, target)
+                except OSError as error:
+                    left.append(f"{path.name}: {error}")
+                    continue
+                moved.append(target)
+                came_from[target] = folder.name
+            for empty in (
+                home / "archive" / folder.stamp / folder.name,
+                home / "archive" / folder.stamp,
+            ):
+                if empty.is_dir() and not any(empty.iterdir()):
+                    empty.rmdir()
+    waiting: dict[str, list[journal_scan.Found]] = {}
+    for group in journal_scan.scan().groups:
+        for item in group.items:
+            name = came_from.get(item.path)
+            # Journals with no account when reset come back with none.
+            if name and name != "unassigned":
+                waiting.setdefault(name, []).append(item)
+    to_assign = []
+    for name, items in waiting.items():
+        _, kind, label = journal_scan.classify(name)
+        to_assign.append(journal_scan.Group(f"brought back from {name}", items, kind, label))
+    return BroughtBack(len(moved), tuple(left), to_assign)

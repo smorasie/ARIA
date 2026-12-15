@@ -162,6 +162,24 @@ def _account_restore(args) -> int:
     return 0
 
 
+def _account_restore_journals(_args) -> int:
+    waiting = account_admin.returnable_journals()
+    if not waiting:
+        print("No journals kept by a reset are waiting to come back.")
+        return 0
+    options = [folder.title for folder in waiting] + ["All of them"]
+    picked = prompts.choose("Which journals should come back?", options)
+    chosen = waiting if picked == len(waiting) else [waiting[picked]]
+    if not prompts.confirm(f"Bring back {sum(len(f.ready) for f in chosen)}?", default=False):
+        print("Nothing was changed.")
+        return 0
+    result = account_admin.bring_back([folder.ref for folder in chosen])
+    print(result.text)
+    if result.to_assign:
+        account_setup.review(journal_scan.Scan(read=result.moved, groups=result.to_assign))
+    return 0
+
+
 def _account_reset(args) -> int:
     if bool(args.names) == args.all:
         raise ValueError("Name the accounts to reset, or use --all for everything.")
@@ -590,6 +608,10 @@ def build_parser() -> argparse.ArgumentParser:
     restoring = account_commands.add_parser("restore", help="bring back archived accounts")
     restoring.add_argument("names", nargs="+", metavar="NAME")
     restoring.set_defaults(handler=_account_restore)
+    returning = account_commands.add_parser(
+        "restore-journals", help="bring back journals that a reset kept"
+    )
+    returning.set_defaults(handler=_account_restore_journals)
     resetting = account_commands.add_parser("reset", help="permanently erase accounts")
     resetting.add_argument("names", nargs="*", metavar="NAME")
     resetting.add_argument("--all", action="store_true", help="every account and journal")
