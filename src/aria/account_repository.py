@@ -15,7 +15,7 @@ KINDS = ("paper", "live")
 MAX_LABEL_LENGTH = 16
 
 _LABEL_PATTERN = re.compile(r"[^\W_][\w -]*")
-_COLUMNS = """id, account_key, label, kind, user_name, account_size, risk_fraction,
+_COLUMNS = """id, account_key, label, kind, user_name, account_size, start_balance, risk_fraction,
               max_margin_fraction, leverage, account_currency,
               created_at, updated_at, last_confirmed_at"""
 
@@ -52,6 +52,22 @@ def display_name(account: dict) -> str:
     return f"{account['kind'].upper()} · {account['label']}"
 
 
+def change_since_start(account: dict) -> float | None:
+    """Return what the account earned or lost: the balance now minus the start balance."""
+    if account.get("start_balance") is None:
+        return None
+    return round(account["account_size"] - account["start_balance"], 2)
+
+
+def change_text(account: dict) -> str:
+    change = change_since_start(account)
+    if change is None:
+        return "no start balance set"
+    percent = change / account["start_balance"] * 100
+    word = "earned" if change > 0 else "lost" if change < 0 else "unchanged"
+    return f"{word} {change:+,.2f} {account['account_currency']} ({percent:+.2f}%)"
+
+
 def slug(account: dict) -> str:
     """Return the short name used in commands and journals, such as ``live-us``."""
     return f"{account['kind']}-{'-'.join(account['label'].lower().split())}"
@@ -66,19 +82,21 @@ def _validated_profile_fields(
     user_name: str | None = None,
     max_margin_fraction: int | float | None = None,
     label: str | None = None,
+    start_balance: int | float | None = None,
 ) -> dict[str, int | float | str]:
     """Validate supplied profile values and return their normalized fields."""
     fields: dict[str, int | float | str] = {}
 
-    if account_size is not None:
-        if (
-            isinstance(account_size, bool)
-            or not isinstance(account_size, (int, float))
-            or not math.isfinite(account_size)
-            or account_size <= 0
-        ):
-            raise ValueError("account_size must be a finite number greater than zero.")
-        fields["account_size"] = account_size
+    for field, amount in (("account_size", account_size), ("start_balance", start_balance)):
+        if amount is not None:
+            if (
+                isinstance(amount, bool)
+                or not isinstance(amount, (int, float))
+                or not math.isfinite(amount)
+                or amount <= 0
+            ):
+                raise ValueError(f"{field} must be a finite number greater than zero.")
+            fields[field] = amount
 
     for field, fraction in (
         ("risk_fraction", risk_fraction),
@@ -239,6 +257,7 @@ def create_account(
     kind: str | None = None,
     label: str = "Main",
     max_margin_fraction: float | None = None,
+    start_balance: int | float | None = None,
 ) -> dict[str, object]:
     """Create and return an account.
 
@@ -266,6 +285,7 @@ def create_account(
         user_name=user_name,
         max_margin_fraction=max_margin_fraction,
         label=label,
+        start_balance=start_balance,
     )
     fields["kind"] = clean_kind(kind)
 
@@ -316,6 +336,7 @@ def update_account(
     account_key: str | None = None,
     max_margin_fraction: float | None = None,
     label: str | None = None,
+    start_balance: int | float | None = None,
 ) -> dict[str, object]:
     """Update supplied fields on one account and return it.
 
@@ -331,6 +352,7 @@ def update_account(
         user_name=user_name,
         max_margin_fraction=max_margin_fraction,
         label=label,
+        start_balance=start_balance,
     )
 
     with database.get_conn() as conn:

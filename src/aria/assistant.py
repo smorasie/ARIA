@@ -103,6 +103,8 @@ def _system_prompt(topic: str | None = None, account: dict | None = None) -> str
             f"want to change it. The user's name: {name} (your own name is ARIA). "
             f"Their home currency: {account['account_currency']}. "
             f"Their account size: {account['account_size']}. "
+            f"Start balance: {account['start_balance'] or 'not set'}; "
+            f"since then: {accounts.change_text(account)}. "
             f"Their risk per trade: {account['risk_fraction'] * 100:g}%. "
             f"Their margin cap: {account['max_margin_fraction'] * 100:g}%. "
             "If they say any of these changed, use setup_account."
@@ -172,6 +174,18 @@ _SIZE_UPDATE = re.compile(
     r"[£$€]?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\s*[kK%])",
     re.IGNORECASE,
 )
+_START_WORDS = re.compile(
+    r"\b(?:start(?:ing)?|opening|initial) (?:account )?(?:balance|size|capital)\b"
+    r"|\b(?:account|balance) (?:started|began)\b",
+    re.IGNORECASE,
+)
+_START_UPDATE = re.compile(
+    r"(?:\b(?:start(?:ing)?|opening|initial) (?:account )?(?:balance|size|capital)"
+    r"|\b(?:account|balance) (?:started|began))"
+    r"(?: is| was| now| at| with| of| to| =|:| =)*\s*"
+    r"[£$€]?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\s*[kK%])",
+    re.IGNORECASE,
+)
 _MOVED_MONEY_UPDATE = re.compile(
     r"\b(?:withdr[ae]w\w*|deposit\w*|took out|paid in|topped up|cashed out)\b.*?"
     r"\b(?:sitting at|now at|left with|down to|up to|back to|leaves me with|i have)\s*"
@@ -199,7 +213,11 @@ def saved_details_update(text: str) -> dict:
     if stripped.endswith("?") or _QUESTION_START.match(stripped):
         return {}
     update = {}
-    if match := _SIZE_UPDATE.search(stripped) or _MOVED_MONEY_UPDATE.search(stripped):
+    if _START_WORDS.search(stripped):
+        # "Start balance is 5000" must never overwrite the balance the account has now.
+        if match := _START_UPDATE.search(stripped):
+            update["start_balance"] = match.group(1).replace(",", "")
+    elif match := _SIZE_UPDATE.search(stripped) or _MOVED_MONEY_UPDATE.search(stripped):
         update["account_size"] = match.group(1).replace(",", "")
     if match := _RISK_UPDATE.search(stripped):
         update["risk_percent"] = match.group(1)

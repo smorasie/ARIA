@@ -142,6 +142,7 @@ class ChoiceDialog(ModalScreen):
 
 
 _SIZE_FIELD = ("size", "Balance now", "as it is today", _amount)
+_START_FIELD = ("start", "Start balance", "what it began with", _amount)
 _RISK_FIELD = ("risk", "Risk per trade, in percent", "1", prompts.parse_risk_fraction)
 _MARGIN_FIELD = ("margin", "Margin cap, in percent of balance", "50", prompts.parse_percent)
 
@@ -190,6 +191,7 @@ class SetupDialog(Dialog):
             user_name=values["name"],
             kind=values["kind"],
             max_margin_fraction=values["margin"],
+            start_balance=values["size"],
         )
 
 
@@ -214,6 +216,7 @@ class AccountDialog(Dialog):
         ("kind", "Paper or live?", "paper or live", accounts.clean_kind),
         ("label", "Short name", "US", accounts.clean_label),
         ("currency", "Account currency", "GBP", prompts.parse_home_currency),
+        _START_FIELD,
         _SIZE_FIELD,
         _RISK_FIELD,
         _MARGIN_FIELD,
@@ -225,7 +228,7 @@ class AccountDialog(Dialog):
         self.user_name = user_name
 
     def initial(self, field_id: str) -> str:
-        if field_id == "size":
+        if field_id in ("size", "start"):
             return ""  # a balance from an old journal would be out of date
         fallback = prompts.DEFAULT_MARGIN_PERCENT if field_id == "margin" else ""
         return self.suggested.get(field_id) or fallback
@@ -244,6 +247,7 @@ class AccountDialog(Dialog):
             kind=values["kind"],
             label=values["label"],
             max_margin_fraction=values["margin"],
+            start_balance=values["start"],
         )
 
 
@@ -252,6 +256,7 @@ class EditAccountDialog(Dialog):
 
     fields = [
         ("label", "Short name", "US", accounts.clean_label),
+        _START_FIELD,
         _SIZE_FIELD,
         _RISK_FIELD,
         _MARGIN_FIELD,
@@ -266,6 +271,7 @@ class EditAccountDialog(Dialog):
         account = self.account
         return {
             "label": account["label"],
+            "start": f"{account['start_balance']:.15g}" if account["start_balance"] else "",
             "size": f"{account['account_size']:.15g}",
             "risk": f"{account['risk_fraction'] * 100:g}",
             "margin": f"{account['max_margin_fraction'] * 100:g}",
@@ -277,6 +283,7 @@ class EditAccountDialog(Dialog):
             account_key=key,
             label=values["label"],
             account_size=values["size"],
+            start_balance=values["start"],
             risk_fraction=values["risk"],
             max_margin_fraction=values["margin"],
         )

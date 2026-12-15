@@ -93,7 +93,7 @@ def test_version_one_database_is_migrated(isolated_database):
     database.initialize_database("personal")
 
     with database.get_conn() as conn:
-        assert conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0] == 5
+        assert conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0] == 6
         assert conn.execute("SELECT mode FROM application_config").fetchone()[0] == "personal"
 
 
@@ -110,7 +110,7 @@ def test_failed_migration_rolls_back_and_preserves_existing_rows(
 
     migrations = tmp_path / "migrations"
     migrations.mkdir()
-    (migrations / "0006_broken.sql").write_text(
+    (migrations / "0007_broken.sql").write_text(
         "ALTER TABLE account_profiles ADD COLUMN migration_probe TEXT;\n"
         "INSERT INTO missing_table VALUES (1);\n",
         encoding="utf-8",
@@ -121,7 +121,7 @@ def test_failed_migration_rolls_back_and_preserves_existing_rows(
         database.initialize_database("personal")
 
     with database.get_conn() as conn:
-        assert conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0] == 5
+        assert conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()[0] == 6
         assert conn.execute("SELECT account_size FROM account_profiles").fetchone()[0] == 1000
         columns = {row[1] for row in conn.execute("PRAGMA table_info(account_profiles)")}
         assert "migration_probe" not in columns

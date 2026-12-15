@@ -53,20 +53,23 @@ def accounts_panel(
     data: analysis.JournalData, found: list[dict], current: str | None
 ) -> Text:
     text = _heading("ACCOUNTS")
+    if found:
+        text.append(f"\n{'':10}{'now':>9}{'+/-':>9}", style=DIM)
     for kind in ("live", "paper"):
         group = [account for account in found if account["kind"] == kind]
         if not group:
             continue
         text.append(f"\n{kind.upper()}", style=f"bold {DIM}")
         for account in group:
-            key, currency = account["account_key"], account["account_currency"]
-            view = analysis.overview(data.for_account(key), currency)
-            net = view.summary.total if view.summary else 0
-            here = key == current
+            change = accounts.change_since_start(account)
+            here = account["account_key"] == current
             text.append(f"\n{'▸' if here else ' '} ", style=RED)
             text.append(f"{account['label'][:8]:<8}", style="bold" if here else "")
             text.append(f"{account['account_size']:>9,.0f}")
-            text.append(f"{net:>+9,.0f}", style=_result_style(net))
+            if change is None:
+                text.append(f"{'-':>9}", style=DIM)
+            else:
+                text.append(f"{change:>+9,.0f}", style=_result_style(change))
     if not found:
         text.append("\nNone set up yet.", style=DIM)
     if loose := data.unassigned({account["account_key"] for account in found}):
@@ -84,7 +87,17 @@ def account_panel(account: dict | None) -> Text:
     age = prompts.confirmed_age(account, datetime.now(timezone.utc))
     _row(text, "Name", account.get("user_name") or "not given")
     _row(text, "Account", accounts.display_name(account), "bold")
-    _row(text, "Size", f"{size:,.2f} {currency}", "bold")
+    start = account["start_balance"]
+    change = accounts.change_since_start(account)
+    if start is None:
+        _row(text, "Start", "not set (F3)", YELLOW)
+    else:
+        _row(text, "Start", f"{start:,.2f} {currency}")
+    _row(text, "Now", f"{size:,.2f} {currency}", "bold")
+    if change is not None:
+        label = "Earned" if change >= 0 else "Lost"
+        percent = change / start * 100
+        _row(text, label, f"{change:+,.2f} ({percent:+.1f}%)", f"bold {_result_style(change)}")
     _row(text, "Risk", f"{risk * 100:g}% per trade")
     _row(text, "Max risk", f"{size * risk:,.2f} {currency}")
     _row(text, "Margin cap", f"{account['max_margin_fraction'] * 100:g}%")
@@ -108,7 +121,7 @@ def performance_panel(data: analysis.JournalData, account: dict | None) -> Text:
     if summary is None:
         text.append("\nNo closed trades yet.", style=DIM)
     else:
-        _row(text, "Net", f"{summary.total:+,.2f} {currency}", f"bold {_result_style(summary.total)}")
+        _row(text, "All trades", f"{summary.total:+,.2f} {currency}", f"bold {_result_style(summary.total)}")
         _row(text, "Trades", f"{summary.trades} ({summary.wins}W {summary.losses}L)")
         _row(text, "Win rate", f"{summary.win_rate:.0%}")
         _row(text, "Expectancy", f"{summary.expectancy:+,.2f}", _result_style(summary.expectancy))

@@ -98,6 +98,15 @@ def confirm(label: str, *, default: bool = True) -> bool:
         console.show("Please answer y or n.")
 
 
+def balance_hint(account: dict) -> str:
+    """Closing a trade doesn't move the balance, so say how to keep it right."""
+    return (
+        f"The {accounts.display_name(account)} balance is still "
+        f"{account['account_size']:,.2f} {account['account_currency']}. To keep earned/lost "
+        'right, update it: "my account is ... now", or F3 and Edit.'
+    )
+
+
 def confirm_for_account(label: str, account: dict | None) -> bool:
     """Confirm a save. For a live account, pressing Enter means no."""
     return confirm(label, default=account is None or account["kind"] != "live")
@@ -253,6 +262,7 @@ def ask_new_account(suggested: dict | None = None, *, label: str | None = None) 
                 raise ValueError(f"{accounts.display_name(other)} already exists.")
         return cleaned
 
+    first_account = label is not None  # a brand new account, so it starts with today's balance
     if label is None:
         label = ask_with_default(
             "A short name for the account, such as US", free_label, values.get("label")
@@ -260,6 +270,12 @@ def ask_new_account(suggested: dict | None = None, *, label: str | None = None) 
     currency = ask_with_default(
         "Account (home) currency, such as GBP", parse_home_currency, values.get("currency")
     )
+    start = None
+    if not first_account:
+        start = ask_until_valid(
+            f"Start balance in {currency}, to track what it earns or loses",
+            lambda text: parse_account_size(text.replace(",", "")),
+        )
     size = ask_until_valid(
         f"Account size in {currency}, as it is now",
         lambda text: parse_account_size(text.replace(",", "")),
@@ -281,6 +297,7 @@ def ask_new_account(suggested: dict | None = None, *, label: str | None = None) 
         kind=kind,
         label=label,
         max_margin_fraction=margin,
+        start_balance=size if start is None else start,
     )
 
 
