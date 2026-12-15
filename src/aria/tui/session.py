@@ -4,7 +4,7 @@ import threading
 from collections.abc import Callable
 
 from aria import chats, console
-from aria.assistant import Conversation
+from aria.assistant import Activity, Conversation
 from aria.tools import ToolRunner
 
 
@@ -20,6 +20,10 @@ class Question:
     @property
     def yes_by_default(self) -> bool:
         return self.label.endswith("[Y/n]")
+
+    @property
+    def no_by_default(self) -> bool:
+        return self.label.endswith("[y/N]")
 
     def answer(self, text: str | None) -> None:
         """Give the answer; ``None`` cancels."""
@@ -55,19 +59,37 @@ class AppConsole(console.Console):
 
 
 class ChatSession:
-    def __init__(self, chat: chats.Chat, client) -> None:
+    def __init__(
+        self, chat: chats.Chat, client, *, on_activity: Callable[[Activity], None] | None = None,
+    ) -> None:
         self.chat = chat
         self.busy = False
         self.question: Question | None = None
+        self.mascot_state = "idle"
+        self.mascot_feedback: tuple[str, float] | None = None
         self.draft = ""
-        runner = ToolRunner()
+        runner = ToolRunner(chat.account_id)
         runner.restore_stated(chat.stated)
         self.conversation = Conversation(
-            client, runner, topic=self._topic(), history=chat.history
+            client, runner, topic=self._topic(), history=chat.history, on_activity=on_activity,
         )
 
     def _topic(self) -> str | None:
         return None if self.chat.title == chats.DEFAULT_TITLE else self.chat.title
+
+    def use_account(self, account_id: str) -> bool:
+        """Move the chat to an account; return whether earlier messages were forgotten.
+
+        The model must not carry one account's figures into another, so it starts afresh.
+        The user still sees the whole transcript.
+        """
+        if account_id == self.chat.account_id:
+            return False
+        self.chat.account_id = self.conversation.runner.account_id = account_id
+        del self.conversation.messages[1:]
+        self.conversation.runner.forget_stated()
+        self.chat.history, self.chat.stated = [], {}
+        return bool(self.chat.transcript)
 
     def rename(self, title: str) -> None:
         self.chat.title = title
@@ -85,6 +107,8 @@ class ChatSession:
             reply = ("notice", "Cancelled. Anything you hadn't confirmed was not saved.")
         except Exception as error:  # noqa: BLE001 - a failed turn must not freeze the chat
             del messages[start:]
+            if self.conversation.on_activity is not None:
+                self.conversation.on_activity("error")
             reply = ("notice", f"That didn't work: {error}")
         self.chat.history = messages[1:]
         self.chat.stated = self.conversation.runner.stated()

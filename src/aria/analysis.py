@@ -1,7 +1,7 @@
 """Performance statistics, calculated in Python from closed trade journals."""
 
 import calendar
-import json
+import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -100,10 +100,12 @@ class Trade:
     opened_at: datetime | None
     net_pnl: float
     r_multiple: float | None
+    account_id: str | None = None
+    direction: str | None = None
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _r_multiple(journal: dict, net_pnl: float) -> float | None:
@@ -135,14 +137,30 @@ def _trade_from_journal(journal: dict) -> Trade:
         opened_at=opened_at,
         net_pnl=net_pnl,
         r_multiple=_r_multiple(journal, net_pnl),
+        account_id=journals.account_id_of(journal),
+        direction=journal["plan"].get("direction"),
     )
 
 
 @dataclass(frozen=True)
 class JournalData:
     trades: list[Trade]
-    status_days: list[tuple[str, date]]  # (status, date) of plans that aren't closed
+    status_days: list[tuple[str, date, str | None]]  # (status, date, account) of unclosed plans
     problems: list[str]
+
+    def for_account(self, account_id: str | None) -> "JournalData":
+        """Return one account's records. ``None`` means those with no account."""
+        return JournalData(
+            [trade for trade in self.trades if trade.account_id == account_id],
+            [plan for plan in self.status_days if plan[2] == account_id],
+            self.problems,
+        )
+
+    def unassigned(self, known: set[str]) -> int:
+        """Return how many readable journals belong to none of the known accounts."""
+        owners = [trade.account_id for trade in self.trades]
+        owners += [plan[2] for plan in self.status_days]
+        return sum(owner not in known for owner in owners)
 
 
 def load_journal_data() -> JournalData:
@@ -150,13 +168,14 @@ def load_journal_data() -> JournalData:
     trades, status_days, problems = [], [], []
     for path in journals.journal_paths():
         try:
-            journal = json.loads(path.read_text(encoding="utf-8"))
+            journal = journals.read_journal(path)
             status = journal["execution"]["status"]
             if status == journals.STATUS_CLOSED:
                 trades.append(_trade_from_journal(journal))
             else:
-                status_days.append((status, date.fromisoformat(journal["metadata"]["date"])))
-        except (ValueError, KeyError, TypeError, AttributeError) as error:
+                day = date.fromisoformat(journal["metadata"]["date"])
+                status_days.append((status, day, journals.account_id_of(journal)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             problems.append(f"{path.name}: {error}")
     return JournalData(trades, status_days, problems)
 
@@ -206,7 +225,6 @@ class Overview:
     summary: Summary | None
     recent: list[float]  # net results, oldest first
     other_currencies: int
-    account_types: list[str]
 
 
 def overview(data: JournalData, home_currency: str, recent: int = 10) -> Overview:
@@ -216,7 +234,6 @@ def overview(data: JournalData, home_currency: str, recent: int = 10) -> Overvie
         summary=summarize(trades) if trades else None,
         recent=[trade.net_pnl for trade in trades[-recent:]],
         other_currencies=len(data.trades) - len(trades),
-        account_types=sorted({trade.account_type for trade in trades}),
     )
 
 
@@ -272,14 +289,13 @@ def build_report(
     period: Period = ALL_TIME,
     *,
     home_currency: str | None = None,
-    account_type: str | None = None,
+    account_name: str | None = None,
 ) -> tuple[str, int]:
-    """Return a performance report and the number of trades it covers."""
+    """Return a performance report and the number of trades it covers.
+
+    ``data`` should already be one account's: see ``JournalData.for_account``.
+    """
     in_period = [trade for trade in data.trades if period.contains(trade.day)]
-    if account_type:
-        in_period = [
-            trade for trade in in_period if trade.account_type.lower() == account_type.lower()
-        ]
 
     currencies = Counter(trade.currency for trade in in_period)
     currency = home_currency if home_currency in currencies else None
@@ -287,7 +303,7 @@ def build_report(
         currency = currencies.most_common(1)[0][0]
     trades = [trade for trade in in_period if trade.currency == currency]
 
-    heading = period.label + (f", {account_type} trades only" if account_type else "")
+    heading = f"{account_name}, {period.label}" if account_name else period.label
     lines = [f"Performance: {heading}"]
     if not trades:
         lines.append("No closed trades in this period.")
@@ -327,15 +343,11 @@ def build_report(
                 f"Note: {_count(summary.trades, 'trade')} is a small sample, so treat these results as an "
                 f"early indication. {MIN_RELIABLE_TRADES} or more would be more reliable."
             )
-        types = Counter(trade.account_type for trade in trades)
-        if len(types) > 1:
-            mix = ", ".join(f"{count} {name}" for name, count in sorted(types.items()))
-            lines.append(f"Note: this mixes account types ({mix}).")
 
     other_currencies = len(in_period) - len(trades)
     if other_currencies:
         lines.append(f"Left out: {_count(other_currencies, 'trade')} in another currency.")
-    statuses = Counter(status for status, day in data.status_days if period.contains(day))
+    statuses = Counter(status for status, day, _ in data.status_days if period.contains(day))
     if statuses:
         left_out = ", ".join(f"{count} {name.replace('_', ' ')}" for name, count in sorted(statuses.items()))
         lines.append(f"Plans not counted: {left_out}.")

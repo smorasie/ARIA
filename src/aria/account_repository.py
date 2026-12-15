@@ -1,17 +1,60 @@
-"""Persistence operations for the local account profile."""
+"""Persistence operations for the user's accounts.
+
+Each account is paper or live and has its own balance, risk and margin cap. Journals
+and chats refer to an account by ``account_key``, which is random and never reused.
+"""
 
 import math
+import re
+import secrets
 from datetime import datetime, timezone
 
 from aria.local import database
 
+KINDS = ("paper", "live")
+MAX_LABEL_LENGTH = 16
+
+_LABEL_PATTERN = re.compile(r"[^\W_][\w -]*")
+_COLUMNS = """id, account_key, label, kind, user_name, account_size, risk_fraction,
+              max_margin_fraction, leverage, account_currency,
+              created_at, updated_at, last_confirmed_at"""
+
 
 class AccountAlreadyExistsError(RuntimeError):
-    """Raised when creating a profile would replace an existing one."""
+    """Raised when an account would have the same kind and name as another."""
 
 
 class AccountNotFoundError(LookupError):
     """Raised when an operation requires an account but none exists."""
+
+
+class AccountChoiceError(RuntimeError):
+    """Raised when several accounts exist and none was chosen."""
+
+
+def clean_label(text) -> str:
+    label = " ".join(text.split()) if isinstance(text, str) else ""
+    if len(label) > MAX_LABEL_LENGTH or not _LABEL_PATTERN.fullmatch(label):
+        raise ValueError(
+            f"Account name must be 1 to {MAX_LABEL_LENGTH} letters, digits, spaces or '-'."
+        )
+    return label
+
+
+def clean_kind(text) -> str:
+    kind = text.strip().lower() if isinstance(text, str) else ""
+    if kind not in KINDS:
+        raise ValueError("Say whether it is paper or live.")
+    return kind
+
+
+def display_name(account: dict) -> str:
+    return f"{account['kind'].upper()} · {account['label']}"
+
+
+def slug(account: dict) -> str:
+    """Return the short name used in commands and journals, such as ``live-us``."""
+    return f"{account['kind']}-{'-'.join(account['label'].lower().split())}"
 
 
 def _validated_profile_fields(
@@ -21,6 +64,8 @@ def _validated_profile_fields(
     leverage: int | float | None = None,
     account_currency: str | None = None,
     user_name: str | None = None,
+    max_margin_fraction: int | float | None = None,
+    label: str | None = None,
 ) -> dict[str, int | float | str]:
     """Validate supplied profile values and return their normalized fields."""
     fields: dict[str, int | float | str] = {}
@@ -35,15 +80,19 @@ def _validated_profile_fields(
             raise ValueError("account_size must be a finite number greater than zero.")
         fields["account_size"] = account_size
 
-    if risk_fraction is not None:
-        if (
-            isinstance(risk_fraction, bool)
-            or not isinstance(risk_fraction, (int, float))
-            or not math.isfinite(risk_fraction)
-            or not 0 < risk_fraction <= 1
-        ):
-            raise ValueError("risk_fraction must be greater than 0 and at most 1.")
-        fields["risk_fraction"] = risk_fraction
+    for field, fraction in (
+        ("risk_fraction", risk_fraction),
+        ("max_margin_fraction", max_margin_fraction),
+    ):
+        if fraction is not None:
+            if (
+                isinstance(fraction, bool)
+                or not isinstance(fraction, (int, float))
+                or not math.isfinite(fraction)
+                or not 0 < fraction <= 1
+            ):
+                raise ValueError(f"{field} must be greater than 0 and at most 1.")
+            fields[field] = fraction
 
     if leverage is not None:
         if (
@@ -72,6 +121,9 @@ def _validated_profile_fields(
             raise ValueError("user_name must not be empty.")
         fields["user_name"] = user_name.strip()
 
+    if label is not None:
+        fields["label"] = clean_label(label)
+
     return fields
 
 
@@ -84,31 +136,81 @@ def _utc_timestamp() -> str:
     )
 
 
-def retrieve_active_account() -> dict[str, object] | None:
-    """Return the only configured account profile, or ``None`` if none exists.
+def _accounts(conn) -> list[dict]:
+    rows = conn.execute(
+        f"""SELECT {_COLUMNS} FROM account_profiles
+            WHERE kind IS NOT NULL AND account_key IS NOT NULL ORDER BY id"""
+    ).fetchall()
+    return [dict(row) for row in rows]
 
-    The current schema does not identify an active profile. Until it does, multiple
-    profiles are ambiguous and must not be silently resolved to an arbitrary row.
+
+def _by_key(conn, account_key: str) -> dict:
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM account_profiles WHERE account_key = ? AND kind IS NOT NULL",
+        (account_key,),
+    ).fetchone()
+    if row is None:
+        raise AccountNotFoundError("That account no longer exists.")
+    return dict(row)
+
+
+def _chosen(conn, account_key: str | None) -> dict | None:
+    """Return the account named, or the only one. Never pick one of several."""
+    if account_key is not None:
+        return _by_key(conn, account_key)
+    found = _accounts(conn)
+    if len(found) > 1:
+        names = ", ".join(slug(account) for account in found)
+        raise AccountChoiceError(f"Several accounts exist, so choose one: {names}.")
+    return found[0] if found else None
+
+
+def list_accounts() -> list[dict]:
+    """Return every account that has been set up, oldest first."""
+    with database.get_conn() as conn:
+        return _accounts(conn)
+
+
+def unfinished_profile() -> dict | None:
+    """Return a profile saved before accounts were paper or live, if there is one."""
+    with database.get_conn() as conn:
+        row = conn.execute(
+            f"SELECT {_COLUMNS} FROM account_profiles WHERE kind IS NULL ORDER BY id LIMIT 1"
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def saved_user_name() -> str | None:
+    with database.get_conn() as conn:
+        row = conn.execute(
+            "SELECT user_name FROM account_profiles WHERE user_name IS NOT NULL ORDER BY id LIMIT 1"
+        ).fetchone()
+    return row[0] if row else None
+
+
+def find_account(selector: str) -> dict:
+    """Return the account the user named: ``live-us``, ``LIVE · US`` or just ``us``."""
+
+    def simple(text: str) -> str:
+        return re.sub(r"[\W_]+", "-", text.casefold()).strip("-")
+
+    found = list_accounts()
+    wanted = simple(selector)
+    exact = [a for a in found if wanted in (simple(slug(a)), simple(a["account_key"]))]
+    matches = exact or [a for a in found if wanted == simple(a["label"])]
+    if len(matches) != 1:
+        names = ", ".join(slug(account) for account in found) or "none"
+        raise ValueError(f"No single account is called '{selector}'. Accounts: {names}.")
+    return matches[0]
+
+
+def retrieve_active_account(account_key: str | None = None) -> dict[str, object] | None:
+    """Return the account named, the only account, or ``None`` if none is set up.
+
+    Several accounts are never resolved to an arbitrary one: callers pass the key.
     """
     with database.get_conn() as conn:
-        rows = conn.execute(
-            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
-                      created_at, updated_at, last_confirmed_at
-               FROM account_profiles
-               ORDER BY id
-               LIMIT 2"""
-        ).fetchall()
-
-    if len(rows) > 1:
-        raise RuntimeError(
-            "Multiple account profiles exist, but the database does not define "
-            "which profile is active."
-        )
-
-    if not rows:
-        return None
-
-    return dict(rows[0])
+        return _chosen(conn, account_key)
 
 
 def delete_account(account_id: int) -> bool:
@@ -133,17 +235,23 @@ def create_account(
     leverage: int | float | None = None,
     account_currency: str | None = None,
     user_name: str | None = None,
+    *,
+    kind: str | None = None,
+    label: str = "Main",
+    max_margin_fraction: float | None = None,
 ) -> dict[str, object]:
-    """Create and return the installation's single account profile.
+    """Create and return an account.
 
-    Values are checked before writing, and an immediate transaction prevents two
-    concurrent calls from both passing the single-profile check.
+    A profile saved before accounts had a kind becomes the first account created, so
+    the user's name is kept and no half-configured account is left behind.
     """
     required_fields = {
         "account_size": account_size,
         "risk_fraction": risk_fraction,
         "leverage": leverage,
         "account_currency": account_currency,
+        "kind": kind,
+        "max_margin_fraction": max_margin_fraction,
     }
     missing_fields = [name for name, value in required_fields.items() if value is None]
     if missing_fields:
@@ -156,42 +264,46 @@ def create_account(
         leverage=leverage,
         account_currency=account_currency,
         user_name=user_name,
+        max_margin_fraction=max_margin_fraction,
+        label=label,
     )
+    fields["kind"] = clean_kind(kind)
 
     with database.get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        existing = conn.execute("SELECT 1 FROM account_profiles LIMIT 1").fetchone()
-        if existing is not None:
-            raise AccountAlreadyExistsError(
-                "An account profile already exists; delete it before creating another."
-            )
+        for other in _accounts(conn):
+            if (other["kind"], other["label"].casefold()) == (
+                fields["kind"], fields["label"].casefold()
+            ):
+                raise AccountAlreadyExistsError(f"{display_name(other)} already exists.")
 
         # New values are treated as confirmed at account creation.
         now = _utc_timestamp()
-        cursor = conn.execute(
-            """INSERT INTO account_profiles (
-                   user_name, account_size, risk_fraction, leverage, account_currency,
-                   created_at, updated_at, last_confirmed_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                fields.get("user_name"),
-                fields["account_size"],
-                fields["risk_fraction"],
-                fields["leverage"],
-                fields["account_currency"],
-                now,
-                now,
-                now,
-            ),
-        )
-        row = conn.execute(
-            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
-                      created_at, updated_at, last_confirmed_at
-               FROM account_profiles WHERE id = ?""",
-            (cursor.lastrowid,),
+        key = f"acct-{secrets.token_hex(4)}"
+        fields.update(account_key=key, updated_at=now, last_confirmed_at=now)
+        unfinished = conn.execute(
+            "SELECT id FROM account_profiles WHERE kind IS NULL ORDER BY id LIMIT 1"
         ).fetchone()
-
-    return dict(row)
+        # Column names come only from the fixed, validated mappings above.
+        if unfinished is not None:
+            assignments = ", ".join(f"{name} = ?" for name in fields)
+            conn.execute(
+                f"UPDATE account_profiles SET {assignments} WHERE id = ?",
+                [*fields.values(), unfinished["id"]],
+            )
+        else:
+            if "user_name" not in fields:
+                named = conn.execute(
+                    "SELECT user_name FROM account_profiles WHERE user_name IS NOT NULL LIMIT 1"
+                ).fetchone()
+                fields["user_name"] = named[0] if named else None
+            fields["created_at"] = now
+            conn.execute(
+                f"INSERT INTO account_profiles ({', '.join(fields)}) "
+                f"VALUES ({', '.join('?' for _ in fields)})",
+                list(fields.values()),
+            )
+        return _by_key(conn, key)
 
 
 def update_account(
@@ -200,11 +312,16 @@ def update_account(
     leverage: int | float | None = None,
     account_currency: str | None = None,
     user_name: str | None = None,
+    *,
+    account_key: str | None = None,
+    max_margin_fraction: float | None = None,
+    label: str | None = None,
 ) -> dict[str, object]:
-    """Update supplied fields on the single account profile and return it.
+    """Update supplied fields on one account and return it.
 
     Omitted values (``None``) remain unchanged. Updating profile data advances
     ``updated_at`` but leaves ``last_confirmed_at`` as the last explicit confirmation.
+    The user's name is the same on every account.
     """
     fields = _validated_profile_fields(
         account_size=account_size,
@@ -212,86 +329,60 @@ def update_account(
         leverage=leverage,
         account_currency=account_currency,
         user_name=user_name,
+        max_margin_fraction=max_margin_fraction,
+        label=label,
     )
 
     with database.get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute(
-            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
-                      created_at, updated_at, last_confirmed_at
-               FROM account_profiles ORDER BY id LIMIT 2"""
-        ).fetchall()
-        if not rows:
+        account = _chosen(conn, account_key)
+        if account is None:
             raise AccountNotFoundError("No account profile exists to update.")
-        if len(rows) > 1:
-            raise RuntimeError(
-                "Multiple account profiles exist, but the database does not define "
-                "which profile is active."
-            )
-
-        account_id = rows[0]["id"]
+        if "label" in fields:
+            for other in _accounts(conn):
+                if other["id"] != account["id"] and (
+                    other["kind"], other["label"].casefold()
+                ) == (account["kind"], fields["label"].casefold()):
+                    raise AccountAlreadyExistsError(f"{display_name(other)} already exists.")
         if fields:
             # Column names come only from the fixed, validated field mapping above;
             # values remain SQL parameters.
             assignments = ", ".join(f"{name} = ?" for name in fields)
-            values = [*fields.values(), _utc_timestamp(), account_id]
+            values = [*fields.values(), _utc_timestamp(), account["id"]]
             conn.execute(
                 f"UPDATE account_profiles SET {assignments}, updated_at = ? WHERE id = ?",
                 values,
             )
-
-        row = conn.execute(
-            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
-                      created_at, updated_at, last_confirmed_at
-               FROM account_profiles WHERE id = ?""",
-            (account_id,),
-        ).fetchone()
-
-    return dict(row)
+            if "user_name" in fields:
+                conn.execute("UPDATE account_profiles SET user_name = ?", (fields["user_name"],))
+        return _by_key(conn, account["account_key"])
 
 
-def confirm_account() -> dict[str, object]:
-    """Record that the user has confirmed the existing account values.
+def confirm_account(account_key: str | None = None) -> dict[str, object]:
+    """Record that the user has confirmed one account's values.
 
     This updates ``last_confirmed_at`` only. Whether confirmation is due (for
     example, after seven days) is a separate policy decision for the caller.
     """
     with database.get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        rows = conn.execute(
-            "SELECT id FROM account_profiles ORDER BY id LIMIT 2"
-        ).fetchall()
-        if len(rows) > 1:
-            raise RuntimeError(
-                "Multiple account profiles exist, but the database does not define "
-                "which profile is active."
-            )
-        if not rows:
+        account = _chosen(conn, account_key)
+        if account is None:
             raise AccountNotFoundError("No account profile exists to confirm.")
-
-        account_id = rows[0]["id"]
-        confirmed_at = _utc_timestamp()
         conn.execute(
             "UPDATE account_profiles SET last_confirmed_at = ? WHERE id = ?",
-            (confirmed_at, account_id),
+            (_utc_timestamp(), account["id"]),
         )
-        row = conn.execute(
-            """SELECT id, user_name, account_size, risk_fraction, leverage, account_currency,
-                      created_at, updated_at, last_confirmed_at
-               FROM account_profiles WHERE id = ?""",
-            (account_id,),
-        ).fetchone()
-
-    return dict(row)
+        return _by_key(conn, account["account_key"])
 
 
-def validate_account() -> dict[str, object]:
-    """Validate and return the saved account profile without changing it.
+def validate_account(account_key: str | None = None) -> dict[str, object]:
+    """Validate and return an account without changing it.
 
     The database schema also enforces these constraints. This check provides a
     repository-level validation step for callers before they use the profile.
     """
-    account = retrieve_active_account()
+    account = retrieve_active_account(account_key)
     if account is None:
         raise AccountNotFoundError("No account profile exists to validate.")
 
@@ -300,5 +391,6 @@ def validate_account() -> dict[str, object]:
         risk_fraction=account["risk_fraction"],
         leverage=account["leverage"],
         account_currency=account["account_currency"],
+        max_margin_fraction=account["max_margin_fraction"],
     )
     return account

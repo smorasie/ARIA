@@ -2,36 +2,43 @@
 
 from textual.theme import Theme
 
-RED = "#ef2d45"
-GREEN = "#00ff87"
-YELLOW = "#ffc800"
-DIM = "#8a8a93"
+RED = "#ff687c"
+GREEN = "#61e6a6"
+YELLOW = "#f4c66b"
+DIM = "#9da6b7"
+ERROR = "#ff8996"
+PAPER = "#8697b2"
+BADGE_TEXT = "#0b0e14"
+SURFACE = "#11151d"
+LINE = "#323b4c"
 
 THEME = Theme(
     name="aria",
     dark=True,
     primary=RED,
-    secondary="#8f1d2c",
+    secondary=PAPER,
     accent=RED,
-    foreground="#dedee3",
-    background="#08080a",
-    surface="#0f0f12",
-    panel="#16161a",
+    foreground="#e6eaf1",
+    background=BADGE_TEXT,
+    surface=SURFACE,
+    panel="#1a202b",
     success=GREEN,
     warning=YELLOW,
-    error="#ff6b7d",
+    error=ERROR,
     variables={
-        "line": "#4a1820",
+        "line": LINE,
         "dim": DIM,
+        "selection": "#362632",
         "footer-key-foreground": RED,
-        "footer-background": "#0f0f12",
-        "scrollbar": "#4a1820",
+        "footer-description-foreground": DIM,
+        "footer-background": SURFACE,
+        "scrollbar": LINE,
         "scrollbar-hover": RED,
         "scrollbar-active": RED,
-        "scrollbar-background": "#0f0f12",
-        "block-cursor-background": "#4a1820",
+        "scrollbar-background": SURFACE,
+        "block-cursor-background": "#493342",
         "block-cursor-foreground": "#ffffff",
-        "block-cursor-blurred-background": "#2a0f14",
+        "block-cursor-blurred-background": "#362632",
         "block-cursor-blurred-foreground": "#ffffff",
     },
 )

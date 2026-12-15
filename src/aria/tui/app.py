@@ -1,7 +1,9 @@
 """ARIA's terminal app: account and results, chats, and the logo."""
 
+import asyncio
 import threading
 from datetime import datetime, timezone
+from time import monotonic
 
 from rich.text import Text
 from textual import events
@@ -13,18 +15,28 @@ from textual.widgets import ContentSwitcher, Footer, OptionList, Static, TextAre
 from textual.widgets.option_list import Option
 
 from aria import account_repository as accounts
-from aria import chats, prompts
-from aria.assistant import OllamaClient, selected_model
-from aria.tui import logo, panels
-from aria.tui.dialogs import ChatNameDialog, ReminderDialog, SetupDialog
-from aria.tui.session import AppConsole, ChatSession, Question
-from aria.tui.theme import DIM, GREEN, RED, THEME, YELLOW
-
-WELCOME = (
-    "Ask for a position size, record a trade you've closed, or ask how you're doing. "
-    "ARIA never trades, and nothing is saved until you confirm it."
+from aria import chats, journal_scan, prompts
+from aria.assistant import Activity, OllamaClient, selected_model
+from aria.tui import panels
+from aria.tui.dialogs import (
+    AccountDialog,
+    ChatNameDialog,
+    ChoiceDialog,
+    EditAccountDialog,
+    ReminderDialog,
+    SetupDialog,
+    UserNameDialog,
 )
-KEYS_HINT = "Enter sends, Ctrl+J adds a line"
+from aria.tui.loading import LOADING_SECONDS, LoadingScreen
+from aria.tui.mascot_widget import BrailleMascot
+from aria.tui.session import AppConsole, ChatSession, Question
+from aria.tui.theme import DIM, ERROR, GREEN, RED, THEME, YELLOW
+
+WELCOME = Text.assemble(
+    ("What are you working on?\n", "bold"),
+    "Ask for a position size, record a closed trade, or review your performance.",
+)
+KEYS_HINT = "Enter send · Ctrl+J newline"
 
 
 class Composer(TextArea):
@@ -62,7 +74,8 @@ class ChatLog(VerticalScroll):
         return Static(panels.message_text(kind, entry["text"]), classes=f"message {kind}")
 
     def compose(self) -> ComposeResult:
-        yield Static(Text(WELCOME), classes="message notice")
+        if not self.session.chat.transcript:
+            yield Static(WELCOME, classes="message notice")
         for entry in self.session.chat.transcript:
             yield self._message(entry)
 
@@ -78,6 +91,8 @@ class ChatLog(VerticalScroll):
                 panels.message_text(kind, transcript[-1]["text"])
             )
         elif text.strip():
+            if not transcript:
+                self.query(".notice").remove()
             transcript.append({"kind": kind, "text": text})
             self.mount(self._message(transcript[-1]))
         self.anchor()
@@ -92,21 +107,26 @@ class AriaApp(App):
     CSS_PATH = "aria.tcss"
     # The palette can write screenshots to other folders, and ARIA stays in its own.
     ENABLE_COMMAND_PALETTE = False
-    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (112, "-wide")]
-    VERTICAL_BREAKPOINTS = [(0, "-short"), (30, "-medium"), (40, "-tall")]
+    HORIZONTAL_BREAKPOINTS = [(0, "-compact"), (72, "-narrow"), (112, "-wide")]
+    VERTICAL_BREAKPOINTS = [(0, "-tiny"), (22, "-short"), (30, "-medium"), (40, "-tall")]
     BINDINGS = [
+        Binding("ctrl+b", "swap_panel", "Panels", priority=True),
         Binding("ctrl+n", "new_chat", "New chat", priority=True),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
+        Binding("escape", "cancel_question", "Cancel question"),
         Binding("ctrl+w", "close_chat", "Close chat", priority=True),
         Binding("f2", "rename_chat", "Rename", priority=True),
+        Binding("f3", "accounts", "Account", priority=True),
         Binding("ctrl+up", "switch_chat(-1)", "Previous", priority=True, show=False),
-        Binding("ctrl+down", "switch_chat(1)", "Next chat", priority=True),
-        Binding("ctrl+b", "swap_panel", "Panel", priority=True),
-        Binding("escape", "cancel_question", "Cancel question"),
-        Binding("ctrl+q", "quit", "Quit", priority=True),
+        Binding("ctrl+down", "switch_chat(1)", "Next chat", priority=True, show=False),
     ]
 
-    def __init__(self, model: str | None = None, client=None) -> None:
+    def __init__(
+        self, model: str | None = None, client=None, loading_seconds: float = LOADING_SECONDS
+    ) -> None:
         super().__init__()
+        self.loading_seconds = loading_seconds
+        self.starting = True  # nothing can be sent until the account questions are done
         self.register_theme(THEME)
         self.theme = THEME.name
         self.client = client or OllamaClient(selected_model(model))
@@ -114,6 +134,8 @@ class AriaApp(App):
         self.closed: dict[str, chats.Chat] = {}
         self.active_id: str | None = None
         self.offline: str | None = None
+        self.connection_checked = False
+        self.mascot = BrailleMascot()
 
     def get_theme_variable_defaults(self) -> dict[str, str]:
         """Make ARIA's own colour names available as soon as the styles are read."""
@@ -122,29 +144,36 @@ class AriaApp(App):
     # Layout
 
     def compose(self) -> ComposeResult:
+        with Horizontal(id="masthead"):
+            yield Static("ARIA", id="brand")
+            yield Static(id="account-badge")
+            yield Static(id="account-balance", markup=False)
+            yield Static(f"Ollama · {self.client.model}", id="model", markup=False)
+            yield Static(id="state")
+            yield Static(id="clock", markup=False)
         with Horizontal(id="main"):
-            with VerticalScroll(id="left", can_focus=False):
+            with VerticalScroll(id="left"):
+                yield Static(id="accounts")
                 yield Static(id="account")
                 yield Static(id="performance")
                 yield Static(id="plans")
             with Vertical(id="centre"):
-                with Horizontal(id="chat-bar"):
-                    yield Static(id="chat-title", markup=False)
-                    yield Static(id="clock", markup=False)
+                yield Static(id="chat-title", markup=False)
                 with ContentSwitcher(id="chats", initial="no-chat"):
                     yield Static("No chat is open. Press Ctrl+N to start one.", id="no-chat")
                 yield Static(id="question")
                 yield Composer(id="composer", placeholder="Message ARIA", tab_behavior="focus")
             with Vertical(id="right"):
-                yield Static(logo.render(logo.MASCOT), id="mascot")
-                yield Static(logo.render(logo.MASCOT_HEAD), id="head")
-                yield Static(logo.render(logo.WORDMARK), id="wordmark")
-                yield Static(id="state")
+                yield self.mascot
                 yield OptionList(id="chat-list")
-        yield Footer(show_command_palette=False)
+        yield Footer(show_command_palette=False, compact=True)
 
     async def on_mount(self) -> None:
-        self._main("#composer", Composer).border_subtitle = KEYS_HINT
+        self.watch(self, "app_focus", self.mascot.set_terminal_focus)
+        composer = self._main("#composer", Composer)
+        composer.border_title = " Message "
+        composer.border_subtitle = KEYS_HINT
+        self._main("#chat-list", OptionList).border_title = " Chats "
         self.refresh_panels()
         self._tick()
         self.set_interval(15, self._tick)
@@ -153,39 +182,212 @@ class AriaApp(App):
         self._check_ollama()
         self.set_interval(30, self._check_ollama)
 
-        account = accounts.retrieve_active_account()
-        if account is None:
-            self.push_screen(SetupDialog(), self._setup_finished)
-            return
-        age = prompts.confirmed_age(account, datetime.now(timezone.utc))
-        if age >= prompts.ACCOUNT_REMINDER_AGE:
-            self.push_screen(ReminderDialog(account, age.days), lambda _: self.refresh_panels())
+        self.run_worker(self._start(), group="accounts")
 
     def on_unmount(self) -> None:
         for session in self.sessions.values():
             session.cancel_question()
 
-    def _setup_finished(self, account: dict | None) -> None:
+    # Starting up, and the account questions
+
+    async def _start(self) -> None:
+        found = await self.push_screen_wait(LoadingScreen(self.loading_seconds))
+        try:
+            if not await self._set_up_accounts(found):
+                self.exit()
+                return
+            self._bind_to_only_account()
+            self._accounts_changed()
+            for account in accounts.list_accounts():
+                age = prompts.confirmed_age(account, datetime.now(timezone.utc))
+                if age >= prompts.ACCOUNT_REMINDER_AGE:
+                    await self.push_screen_wait(ReminderDialog(account, age.days))
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            self.notify(str(error), severity="error", markup=False)
+        self.starting = False
+        self._accounts_changed()
+        if self.active_id:
+            self._main("#composer", Composer).focus()
+
+    async def _set_up_accounts(self, found: journal_scan.Scan) -> bool:
+        """Ask what is needed before chatting. ``False`` means the user chose to quit."""
+        name = accounts.saved_user_name()
+        if found.groups:
+            if not name:
+                name = await self.push_screen_wait(UserNameDialog())
+                if not name:
+                    return False
+            await self._review(found, name)
+        if accounts.list_accounts():
+            return True
+        account = await self.push_screen_wait(SetupDialog())
         if account is None:
-            self.exit()
-            return
-        self.refresh_panels()
+            return False
         if self.active_id:
             self._log(self.active_id).add(
                 "aria", f"Hi {account['user_name']}, you're all set. What are you working on?"
             )
             self._save(self.sessions[self.active_id])
+        return True
+
+    async def _review(self, found: journal_scan.Scan, name: str | None = None) -> None:
+        """Ask which account each group of unassigned journals belongs to."""
+        for number, group in enumerate(found.groups, 1):
+            title = f" Whose are these? {number}/{len(found.groups)} "
+            intro = f"{group.count}, {group.title}\n{journal_scan.describe(group)}"
+            answer = await self._ask_owner(title, intro, group, name, one_by_one=True)
+            if answer == "each":
+                for item in group.items:
+                    single = journal_scan.Group(group.title, [item], group.kind, group.label)
+                    detail = journal_scan.describe_one(item)
+                    if owner := await self._ask_owner(title, detail, single, name):
+                        self._assign([item], owner)
+            elif answer:
+                self._assign(group.items, answer)
+            self._accounts_changed()
+
+    async def _ask_owner(
+        self, title: str, intro: str, group: journal_scan.Group, name: str | None,
+        *, one_by_one: bool = False,
+    ) -> dict | str | None:
+        """Return an account, "each" to go one by one, or ``None`` for not now."""
+        while True:
+            known = accounts.list_accounts()
+            options = [(a["account_key"], accounts.display_name(a)) for a in known]
+            suggested = group.suggested_account(known)
+            preselect = suggested["account_key"] if suggested else None
+            new = "+ New account"
+            if group.kind and not suggested:
+                new += f": {group.kind.upper()} · {group.label}"
+                preselect = "new"
+            options.append(("new", new))
+            if one_by_one and len(group.items) > 1:
+                options.append(("each", "Review one by one"))
+            options.append(("later", "Not now"))
+            answer = await self.push_screen_wait(ChoiceDialog(title, intro, options, preselect))
+            if answer in (None, "later"):
+                return None
+            if answer == "each":
+                return answer
+            if answer != "new":
+                return accounts.retrieve_active_account(answer)
+            dialog = AccountDialog(group.starting_values(), name)
+            if created := await self.push_screen_wait(dialog):
+                return created
+            # Cancelling the form goes back to the question.
+
+    def _assign(self, items: list[journal_scan.Found], account: dict) -> None:
+        try:
+            saved, problems = journal_scan.assign(items, account["account_key"])
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            self.notify(str(error), severity="error", markup=False)
+            return
+        self.notify(f"{saved} assigned to {accounts.display_name(account)}.", markup=False)
+        for problem in problems:
+            self.notify(f"Not changed: {problem}", severity="warning", markup=False)
+
+    def _account_for(self, session: ChatSession | None) -> dict | None:
+        if session is None or not session.chat.account_id:
+            return None
+        try:
+            return accounts.retrieve_active_account(session.chat.account_id)
+        except LookupError:
+            return None  # the account is gone, so the user is asked again
+
+    def _bind_to_only_account(self) -> None:
+        """With one account there is nothing to choose, so chats use it."""
+        found = accounts.list_accounts()
+        if len(found) != 1:
+            return
+        key = found[0]["account_key"]
+        for session in self.sessions.values():
+            if session.chat.account_id is None:
+                session.chat.account_id = session.conversation.runner.account_id = key
+                self._store(session.chat)
+
+    def _use_account(self, session: ChatSession, account: dict) -> None:
+        if session.use_account(account["account_key"]):
+            self._log(session.chat.chat_id).add(
+                "notice",
+                f"From here this chat is {accounts.display_name(account)}. "
+                "ARIA no longer uses the messages above.",
+            )
+        self._store(session.chat)
+        self._accounts_changed()
+
+    async def _pick_account(self, session: ChatSession, preselect: str | None = None) -> dict | None:
+        options = [(a["account_key"], accounts.display_name(a)) for a in accounts.list_accounts()]
+        options.append(("new", "+ New account"))
+        intro = f'Which account is "{session.chat.title}" for?'
+        answer = await self.push_screen_wait(ChoiceDialog(" Account ", intro, options, preselect))
+        if answer == "new":
+            account = await self.push_screen_wait(AccountDialog())
+        elif answer:
+            account = accounts.retrieve_active_account(answer)
+        else:
+            return None
+        if account:
+            self._use_account(session, account)
+        return account
+
+    def action_accounts(self) -> None:
+        self.run_worker(self._accounts_menu(), group="accounts")
+
+    async def _accounts_menu(self) -> None:
+        session = self.sessions.get(self.active_id or "")
+        current = self._account_for(session)
+        found = await asyncio.to_thread(journal_scan.scan)
+        options = []
+        if session:
+            for account in accounts.list_accounts():
+                verb = "This chat:" if account == current else "Switch to:"
+                options.append((account["account_key"], f"{verb} {accounts.display_name(account)}"))
+        options.append(("new", "+ New account"))
+        if current:
+            options.append(("edit", f"Edit {accounts.display_name(current)}"))
+        if found.groups:
+            options.append(("review", f"Review unassigned journals ({found.unassigned})"))
+        preselect = current["account_key"] if current else None
+        intro = "Each chat works on one account."
+        answer = await self.push_screen_wait(ChoiceDialog(" Accounts ", intro, options, preselect))
+        try:
+            if answer == "review":
+                await self._review(found)
+            elif answer == "new":
+                created = await self.push_screen_wait(AccountDialog())
+                if created and session and not current and not session.busy:
+                    self._use_account(session, created)
+            elif answer == "edit":
+                await self.push_screen_wait(EditAccountDialog(current))
+            elif answer and session:
+                if session.busy:
+                    self.notify("ARIA is still working in this chat. Finish or cancel that first.")
+                else:
+                    self._use_account(session, accounts.retrieve_active_account(answer))
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            self.notify(str(error), severity="error", markup=False)
+        self._accounts_changed()
+
+    def _accounts_changed(self) -> None:
+        self.refresh_panels()
+        self._show_chat_list()
 
     # What is shown around the chat
 
     def refresh_panels(self) -> None:
+        session = self.sessions.get(self.active_id or "")
         try:
-            texts = panels.side_panels()
+            account = self._account_for(session)
+            texts = panels.side_panels(account["account_key"] if account else None)
         except (ValueError, LookupError, RuntimeError, OSError) as error:
             self.notify(str(error), severity="error", markup=False)
             return
-        for panel_id, text in zip(("account", "performance", "plans"), texts):
-            self.screen_stack[0].query_one(f"#{panel_id}", Static).update(text)
+        panel_ids = ("accounts", "account", "performance", "plans")
+        for panel_id, text in zip(panel_ids, texts):
+            self._main(f"#{panel_id}", Static).update(text)
+        self._main("#account-badge", Static).update(panels.badge(account))
+        balance = f"{account['account_size']:,.0f} {account['account_currency']}" if account else ""
+        self._main("#account-balance", Static).update(balance)
 
     def _main(self, selector: str, kind):
         """Find a widget on the main screen, even while a pop-up is open."""
@@ -193,6 +395,35 @@ class AriaApp(App):
 
     def _tick(self) -> None:
         self._main("#clock", Static).update(f"{datetime.now(timezone.utc):%H:%M} UTC")
+
+    def _show_mascot(self) -> None:
+        session = self.sessions.get(self.active_id or "")
+        if session and session.question:
+            pose = "idle"
+        elif session and session.mascot_feedback and monotonic() < session.mascot_feedback[1]:
+            pose = session.mascot_feedback[0]
+        elif session and session.busy:
+            pose = session.mascot_state
+        else:
+            pose = "error" if self.offline else "idle"
+        self.mascot.set_state(pose)
+
+    def _mascot_activity(self, chat_id: str, activity: Activity) -> None:
+        session = self.sessions[chat_id]
+        active = chat_id == self.active_id
+        if activity in ("error", "success"):
+            session.mascot_feedback = (activity, monotonic() + 2)
+            self.set_timer(2, self._show_mascot)
+            if active:
+                self._show_mascot()
+            return
+        previous = session.mascot_state
+        session.mascot_state = "working" if activity == "token" else "thinking"
+        if active:
+            if session.mascot_state != previous:
+                self._show_state()
+            if activity == "token" and self.mascot.state == "working":
+                self.mascot.token_arrived()
 
     def _check_ollama(self) -> None:
         def check() -> None:
@@ -203,6 +434,7 @@ class AriaApp(App):
 
     def _set_offline(self, problem: str | None) -> None:
         self.offline = problem
+        self.connection_checked = True
         self._show_state()
 
     def _show_state(self) -> None:
@@ -210,22 +442,29 @@ class AriaApp(App):
         if session and session.question:
             label, colour = "WAITING FOR YOU", YELLOW
         elif session and session.busy:
-            label, colour = "THINKING...", YELLOW
+            label, colour = session.mascot_state.upper(), YELLOW
         elif self.offline:
-            label, colour = self.offline.upper(), RED
+            label, colour = self.offline.upper(), ERROR
+        elif not self.connection_checked:
+            label, colour = "CHECKING OLLAMA", DIM
         else:
             label, colour = "READY", GREEN
-        self._main("#state", Static).update(
-            Text.assemble(("[ ", DIM), (f"ARIA: {label}" if len(label) < 20 else label, colour), (" ]", DIM))
-        )
+        state = self._main("#state", Static)
+        state.update(Text(f"● {label}", style=f"bold {colour}"))
+        state.tooltip = Text(label)
         question = self._main("#question", Static)
         pending = session.question if session else None
         question.set_class(pending is not None, "-waiting")
+        self._main("#composer", Composer).set_class(pending is not None, "-waiting")
         if pending:
-            hint = "Enter for yes, n for no, Esc to cancel" if pending.yes_by_default else (
-                "Type your answer and press Enter, or Esc to cancel"
-            )
+            if pending.yes_by_default:
+                hint = "Enter for yes, n for no, Esc to cancel"
+            elif pending.no_by_default:
+                hint = "Enter for no, y for yes, Esc to cancel"
+            else:
+                hint = "Enter to answer · Esc to cancel"
             question.update(Text.assemble((pending.label, "bold"), ("\n" + hint, DIM)))
+        self._show_mascot()
         self.refresh_bindings()
 
     def _show_chat_list(self) -> None:
@@ -233,11 +472,14 @@ class AriaApp(App):
         chat_list.clear_options()
         options = [Option(Text("+ New chat", style=RED), id="new")]
         options.append(Option(Text("OPEN", style=f"bold {DIM}"), disabled=True))
+        by_key = {account["account_key"]: account for account in accounts.list_accounts()}
         for chat_id, session in self.sessions.items():
-            mark = "?" if session.question else "…" if session.busy else "●"
-            colour = YELLOW if session.question or session.busy else GREEN
-            active = "bold" if chat_id == self.active_id else ""
-            label = Text.assemble((f"{mark} ", colour), (session.chat.title, active))
+            active = chat_id == self.active_id
+            mark = "?" if session.question else "…" if session.busy else "●" if active else "○"
+            colour = YELLOW if session.question or session.busy else RED if active else DIM
+            label = Text.assemble((f"{mark} ", colour), (session.chat.title, "bold" if active else ""))
+            label.append("  ")
+            label.append_text(panels.chat_tag(by_key.get(session.chat.account_id)))
             options.append(Option(label, id=chat_id))
         if self.closed:
             options.append(Option(Text("CLOSED (select to reopen)", style=f"bold {DIM}"), disabled=True))
@@ -264,7 +506,10 @@ class AriaApp(App):
         self._activate(latest.chat_id if latest else None)
 
     async def _add_session(self, chat: chats.Chat) -> None:
-        session = ChatSession(chat, self.client)
+        session = ChatSession(
+            chat, self.client,
+            on_activity=lambda activity: self._from_thread(self._mascot_activity, chat.chat_id, activity),
+        )
         self.sessions[chat.chat_id] = session
         await self._main("#chats", ContentSwitcher).mount(ChatLog(session))
 
@@ -272,19 +517,21 @@ class AriaApp(App):
         return self._main(f"#{log_id(chat_id)}", ChatLog)
 
     def _activate(self, chat_id: str | None) -> None:
+        self.screen_stack[0].remove_class("-compact-chats", "-compact-overview")
         composer = self._main("#composer", Composer)
         if previous := self.sessions.get(self.active_id or ""):
             previous.draft = composer.text
         self.active_id = chat_id
         session = self.sessions.get(chat_id or "")
         self._main("#chats", ContentSwitcher).current = log_id(chat_id) if chat_id else "no-chat"
-        self._main("#chat-title", Static).update(session.chat.title if session else "")
+        self._main("#chat-title", Static).update(session.chat.title if session else "Chat")
         composer.load_text(session.draft if session else "")
         composer.move_cursor(composer.document.end)
         composer.disabled = session is None
         if session:
             composer.focus()
         self._show_chat_list()
+        self.refresh_panels()
         self._show_state()
 
     def _save(self, session: ChatSession) -> None:
@@ -301,18 +548,24 @@ class AriaApp(App):
         self.closed.pop(chat.chat_id, None)
         chat.is_open = True
         await self._add_session(chat)
+        self._bind_to_only_account()
         self._save(self.sessions[chat.chat_id])
         self._activate(chat.chat_id)
 
     async def _name_chosen(self, title: str | None) -> None:
         if title is None:
             return
+        previous = self._account_for(self.sessions.get(self.active_id or ""))
         try:
             chat = chats.create_chat(title)
         except OSError as error:
             self.notify(f"The chat could not be created: {error}", severity="error", markup=False)
             return
         await self._open_chat(chat)
+        if len(accounts.list_accounts()) > 1:
+            session = self.sessions[chat.chat_id]
+            preselect = previous["account_key"] if previous else None
+            self.run_worker(self._pick_account(session, preselect), group="accounts")
 
     def action_new_chat(self) -> None:
         self.push_screen(ChatNameDialog(), self._name_chosen)
@@ -363,13 +616,27 @@ class AriaApp(App):
             await self._open_chat(self.closed[event.option_id])
 
     def action_swap_panel(self) -> None:
-        self.screen_stack[0].toggle_class("-swapped")
+        screen = self.screen_stack[0]
+        if not screen.has_class("-compact"):
+            screen.toggle_class("-swapped")
+        elif screen.has_class("-compact-overview"):
+            screen.remove_class("-compact-overview")
+            self._main("#composer", Composer).focus()
+        elif screen.has_class("-compact-chats"):
+            screen.remove_class("-compact-chats")
+            screen.add_class("-compact-overview")
+            self._main("#left", VerticalScroll).focus()
+        else:
+            screen.add_class("-compact-chats")
+            self._main("#chat-list", OptionList).focus()
 
     # Talking to ARIA
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if len(self.screen_stack) > 1 and action != "quit":
             return False
+        if action == "accounts":
+            return not self.starting
         if action == "cancel_question":
             session = self.sessions.get(self.active_id or "")
             return bool(session and session.question)
@@ -391,13 +658,25 @@ class AriaApp(App):
         elif text.lower() in {"exit", "quit", "bye"}:
             self.exit()
             return
+        elif self.starting:
+            return
+        elif self._account_for(session) is None:
+            self.run_worker(self._choose_then_send(session, text), group="accounts")
+            return
         else:
             self._send(session, text)
         composer.load_text("")
 
+    async def _choose_then_send(self, session: ChatSession, text: str) -> None:
+        # The message stays in the box until an account is chosen.
+        if await self._pick_account(session) and not session.busy:
+            self._send(session, text)
+            self._main("#composer", Composer).load_text("")
+
     def _answer(self, session: ChatSession, text: str) -> None:
         question, session.question = session.question, None
-        shown = text or ("yes" if question.yes_by_default else "(no answer)")
+        default = "no" if question.no_by_default else "(no answer)"
+        shown = text or ("yes" if question.yes_by_default else default)
         separator = "\n" if question.many_lines else " "
         self._log(session.chat.chat_id).add("question", f"{question.label}{separator}{shown}")
         question.answer(text)
@@ -421,6 +700,8 @@ class AriaApp(App):
         log = self._log(session.chat.chat_id)
         log.add("user", text)
         session.busy = True
+        session.mascot_state = "thinking"
+        session.mascot_feedback = None
         self._save(session)
         self._show_chat_list()
         self._show_state()
@@ -441,6 +722,7 @@ class AriaApp(App):
 
     def _question_asked(self, session: ChatSession, question: Question) -> None:
         session.question = question
+        session.mascot_state = "thinking"
         self._show_chat_list()
         self._show_state()
         if session.chat.chat_id != self.active_id:

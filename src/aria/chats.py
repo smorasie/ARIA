@@ -23,6 +23,8 @@ class Chat:
     chat_id: str
     title: str
     is_open: bool = True
+    # The account this chat works on, by its key. Chats from before accounts have none.
+    account_id: str | None = None
     last_used_at: str = ""
     # What the user sees: {"kind", "text"}.
     transcript: list[dict] = field(default_factory=list)
@@ -57,10 +59,11 @@ def touch(chat: Chat) -> None:
     chat.last_used_at = datetime.now(timezone.utc).isoformat()
 
 
-def create_chat(title: str = DEFAULT_TITLE) -> Chat:
+def create_chat(title: str = DEFAULT_TITLE, account_id: str | None = None) -> Chat:
     now = datetime.now(timezone.utc)
     # Microseconds keep chats in the order they were created.
     chat = Chat(f"{now:%y%m%d-%H%M%S-%f}-{secrets.token_hex(2)}", clean_title(title))
+    chat.account_id = account_id
     touch(chat)
     save_chat(chat)
     return chat
@@ -74,6 +77,8 @@ def _read_chat(path: Path) -> Chat:
         raise ValueError("a message is incomplete")
     if not all(isinstance(message["role"], str) for message in chat.history):
         raise ValueError("the history is incomplete")
+    if not isinstance(chat.account_id, str | None):
+        raise ValueError("the account is not valid")
     chat.title = clean_title(chat.title)
     return chat
 

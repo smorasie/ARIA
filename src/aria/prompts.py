@@ -85,15 +85,63 @@ def ask_yes_no(label: str) -> bool | None:
         console.show("Please answer y or n.")
 
 
-def confirm(label: str) -> bool:
-    """Ask for a yes or no answer; pressing Enter means yes."""
+def confirm(label: str, *, default: bool = True) -> bool:
+    """Ask for a yes or no answer; pressing Enter gives the default."""
     while True:
-        answer = console.ask(f"{label} [Y/n]: ").strip().lower()
-        if answer in {"", "y", "yes"}:
+        answer = console.ask(f"{label} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+        if not answer:
+            return default
+        if answer in {"y", "yes"}:
             return True
         if answer in {"n", "no"}:
             return False
         console.show("Please answer y or n.")
+
+
+def confirm_for_account(label: str, account: dict | None) -> bool:
+    """Confirm a save. For a live account, pressing Enter means no."""
+    return confirm(label, default=account is None or account["kind"] != "live")
+
+
+def confirm_journal_deletion(
+    trade_id: str | None, account_id: str | None = None
+) -> str | None:
+    """Identify and delete an open journal after an explicit yes."""
+    if trade_id is None:
+        planned = journals.planned_journals(account_id)
+        if not planned:
+            raise journals.JournalNotFoundError("There are no open plans to delete.")
+        if len(planned) == 1:
+            trade_id = planned[0]["trade_id"]
+        else:
+            console.show("Open plans")
+            for plan in planned:
+                console.show(
+                    f"  {plan['trade_id']}  {plan['instrument']['symbol']}  "
+                    f"{plan['plan']['direction']}"
+                )
+            trade_id = ask_optional("Trade ID to delete")
+            if trade_id is None:
+                return None
+    journal = journals.load_journal(trade_id)
+    if account_id is not None:
+        journals.require_account(journal, account_id)
+    journals.require_deletable_journal(trade_id, journal)
+    symbol = journal["instrument"]["symbol"]
+    direction = journal["plan"]["direction"]
+    owner = next(
+        (
+            f" from {accounts.display_name(account)}"
+            for account in accounts.list_accounts()
+            if account["account_key"] == journals.account_id_of(journal)
+        ),
+        "",
+    )
+    question = f"Permanently delete journal {trade_id} ({symbol} {direction}){owner}?"
+    if not ask_yes_no(question):
+        return None
+    journals.delete_journal(trade_id, confirmed_journal=journal)
+    return trade_id
 
 
 def _describe_age(record: dict) -> str:
@@ -137,7 +185,7 @@ def resolve_rate(currency: str, home_currency: str, override=None) -> int | floa
 ACCOUNT_REMINDER_AGE = timedelta(days=7)
 
 
-def _ask_until_valid(label: str, convert):
+def ask_until_valid(label: str, convert):
     """Ask until ``convert`` accepts the answer, showing why it did not."""
     while True:
         try:
@@ -170,22 +218,99 @@ def parse_user_name(text: str) -> str:
     return text
 
 
-def first_run_setup() -> dict:
-    """Ask for everything ARIA needs to remember, then save it."""
-    console.show("Welcome to ARIA. Let's get you set up. I'll remember this for next time.\n")
-    name = _ask_until_valid("What's your name?", parse_user_name)
-    currency = _ask_until_valid("Your account (home) currency, such as GBP", parse_home_currency)
-    size = _ask_until_valid(f"Your account size in {currency}", parse_account_size)
-    risk = _ask_until_valid("How much do you risk per trade, in percent?", parse_risk_fraction)
-    account = accounts.create_account(
+def parse_percent(text: str) -> float:
+    value = number(text.removesuffix("%").strip())
+    if not 0 < value <= 100:
+        raise ValueError("It must be above 0 and at most 100 percent.")
+    return value / 100
+
+
+DEFAULT_MARGIN_PERCENT = "50"
+
+
+def ask_with_default(label: str, convert, default: str | None = None):
+    if not default:
+        return ask_until_valid(label, convert)
+    return ask_until_valid(f"{label} [{default}]", lambda text: convert(text or default))
+
+
+def ask_new_account(suggested: dict | None = None, *, label: str | None = None) -> dict:
+    """Ask for everything a new account needs, then save it.
+
+    ``suggested`` only pre-fills answers. A balance is never suggested.
+    """
+    values = suggested or {}
+    name = accounts.saved_user_name()
+    if not name:
+        name = ask_until_valid("What's your name?", parse_user_name)
+    kind = ask_with_default("Paper or live?", accounts.clean_kind, values.get("kind"))
+    existing = accounts.list_accounts()
+
+    def free_label(text: str) -> str:
+        cleaned = accounts.clean_label(text)
+        for other in existing:
+            if (other["kind"], other["label"].casefold()) == (kind, cleaned.casefold()):
+                raise ValueError(f"{accounts.display_name(other)} already exists.")
+        return cleaned
+
+    if label is None:
+        label = ask_with_default(
+            "A short name for the account, such as US", free_label, values.get("label")
+        )
+    currency = ask_with_default(
+        "Account (home) currency, such as GBP", parse_home_currency, values.get("currency")
+    )
+    size = ask_until_valid(
+        f"Account size in {currency}, as it is now",
+        lambda text: parse_account_size(text.replace(",", "")),
+    )
+    risk = ask_with_default(
+        "How much do you risk per trade, in percent?", parse_risk_fraction, values.get("risk")
+    )
+    margin = ask_with_default(
+        "Most of the account to use as margin, in percent",
+        parse_percent,
+        values.get("margin") or DEFAULT_MARGIN_PERCENT,
+    )
+    return accounts.create_account(
         account_size=size,
         risk_fraction=risk,
         leverage=1,
         account_currency=currency,
         user_name=name,
+        kind=kind,
+        label=label,
+        max_margin_fraction=margin,
     )
-    console.show(f"\nYou're all set, {name}: {size:,.2f} {currency}, risking {risk * 100:g}% per trade.\n")
+
+
+def first_run_setup() -> dict:
+    """Ask for everything ARIA needs to remember, then save it."""
+    console.show("Welcome to ARIA. Let's get you set up. I'll remember this for next time.\n")
+    account = ask_new_account(label="Main")
+    console.show(
+        f"\nYou're all set, {account['user_name']}: {accounts.display_name(account)}, "
+        f"{account['account_size']:,.2f} {account['account_currency']}, "
+        f"risking {account['risk_fraction'] * 100:g}% per trade.\n"
+    )
     return account
+
+
+def choose(title: str, options: list[str], *, default: int | None = None) -> int:
+    """Ask the user to pick a numbered option and return its position."""
+    console.show(title)
+    for position, option in enumerate(options, 1):
+        console.show(f"  {position}. {option}")
+
+    def picked(text: str) -> int:
+        if not text and default is not None:
+            return default
+        if not text.isdecimal() or not 1 <= int(text) <= len(options):
+            raise ValueError(f"Choose a number from 1 to {len(options)}.")
+        return int(text) - 1
+
+    hint = "" if default is None else f" [{default + 1}]"
+    return ask_until_valid(f"Number{hint}", picked)
 
 
 def confirmed_age(account: dict, now: datetime) -> timedelta:
@@ -207,7 +332,8 @@ def remind_if_account_is_old(account: dict, *, now: datetime | None = None) -> d
 
     currency = account["account_currency"]
     console.show(
-        f"It's been {age.days} days since your account size was last updated. "
+        f"{accounts.display_name(account)}: "
+        f"it's been {age.days} days since your account size was last updated. "
         f"I have {account['account_size']:,.2f} {currency}."
     )
     while True:
@@ -215,9 +341,12 @@ def remind_if_account_is_old(account: dict, *, now: datetime | None = None) -> d
         if not answer:
             break
         try:
-            accounts.update_account(account_size=parse_account_size(answer.replace(",", "")))
+            accounts.update_account(
+                account_size=parse_account_size(answer.replace(",", "")),
+                account_key=account["account_key"],
+            )
         except ValueError as error:
             console.show(error)
             continue
         break
-    return accounts.confirm_account()
+    return accounts.confirm_account(account["account_key"])

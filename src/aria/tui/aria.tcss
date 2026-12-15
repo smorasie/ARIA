@@ -1,6 +1,23 @@
-/* Black, with red accents. The colours are defined in theme.py. */
-
 Screen { background: $background; color: $foreground; }
+
+#masthead {
+    height: 3;
+    align-vertical: middle;
+    padding: 0 2;
+    background: $surface;
+    border-bottom: solid $line;
+}
+#brand { width: auto; margin-right: 2; color: $accent; text-style: bold; }
+#account-badge { width: auto; max-width: 28; margin-right: 1; }
+#account-balance { width: auto; margin-right: 2; }
+#model { width: 1fr; color: $dim; }
+#state { width: auto; max-width: 65%; margin-left: 1; }
+#clock { width: auto; margin-left: 2; color: $dim; }
+#brand, #account-badge, #account-balance, #model, #state, #clock, #chat-title {
+    height: 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
 
 #main { height: 1fr; }
 
@@ -9,33 +26,46 @@ Screen { background: $background; color: $foreground; }
     width: 34;
     background: $surface;
     border-right: solid $line;
-    padding: 1 2;
+    padding: 1 1 0 1;
     scrollbar-size-vertical: 1;
 }
-#left Static { height: auto; margin-bottom: 1; }
+#left:focus { border-right: solid $accent; }
+#left Static {
+    height: auto;
+    margin-bottom: 1;
+    padding: 0 1 1 1;
+    border-top: solid $line;
+    background: $panel;
+}
 
 /* Middle: the chat */
 #centre { width: 1fr; }
-#chat-bar { height: 2; padding: 0 2; border-bottom: solid $line; }
-#chat-title { width: 1fr; height: 1; color: $accent; text-style: bold; }
-#clock { width: auto; height: 1; color: $dim; }
+#chat-title {
+    width: 100%;
+    height: 2;
+    padding: 0 2;
+    border-bottom: solid $line;
+    text-style: bold;
+}
 #chats { height: 1fr; }
 .chat-log { padding: 1 2; scrollbar-size-vertical: 1; }
-#no-chat { padding: 2 4; color: $dim; }
+#no-chat { padding: 1 2; color: $dim; }
 
 .message { height: auto; margin-bottom: 1; padding: 0 1; }
-.user { border-left: thick $accent; }
-.aria { border-left: thick #00ff87; }
+.user { border-left: thick $accent; background: $surface; }
+.aria { border-left: thick $success; }
 .data { border: round $line; background: $surface; padding: 0 1; }
-.question { border-left: thick #ffc800; }
-.notice { color: $dim; border-left: thick $line; }
+.question { border-left: thick $warning; }
+.notice { color: $dim; padding: 1 2; background: $surface; border-left: thick $line; }
 
 #question {
     display: none;
     height: auto;
     margin: 0 2;
     padding: 0 1;
-    color: #ffc800;
+    color: $warning;
+    border-left: thick $warning;
+    background: $surface;
 }
 #question.-waiting { display: block; }
 
@@ -43,43 +73,101 @@ Screen { background: $background; color: $foreground; }
     height: auto;
     min-height: 3;
     max-height: 10;
-    margin: 0 1;
+    margin: 0 1 1 1;
     background: $surface;
     border: round $line;
+    border-title-color: $dim;
+    border-subtitle-color: $dim;
 }
-#composer:focus { border: round $accent; }
-#composer { border-subtitle-color: $dim; }
+#composer:focus { border: round $accent; border-title-color: $accent; }
+#composer.-waiting { border: round $warning; border-title-color: $warning; }
 
 /* Right: the logo and the list of chats */
-#right { width: 35; background: $surface; border-left: solid $line; padding: 1 1 0 1; }
-#mascot, #head, #wordmark { width: 100%; height: auto; content-align-horizontal: center; text-align: left; }
-#mascot, #head { width: 31; display: none; }
-#wordmark { width: 29; margin-left: 1; }
-#state { height: 1; width: 100%; text-align: center; margin: 1 0; }
+#right {
+    width: 35;
+    align-horizontal: center;
+    background: $surface;
+    border-left: solid $line;
+    padding: 1 1 0 1;
+}
+#braille-mascot {
+    margin-bottom: 1;
+}
 #chat-list {
     height: 1fr;
     background: $surface;
     border: none;
     border-top: solid $line;
+    border-title-color: $dim;
+    border-title-style: bold;
     padding: 0;
     scrollbar-size-vertical: 1;
 }
-#chat-list:focus { border: none; border-top: solid $accent; }
+#chat-list:focus {
+    border: none;
+    border-top: solid $accent;
+    border-title-color: $accent;
+    background-tint: transparent;
+}
+#chat-list > .option-list--option { padding: 0 1; }
+#chat-list > .option-list--option-highlighted { background: $selection; }
 
-/* The logo shrinks to fit the height */
-.-tall #mascot { display: block; }
-.-medium #head { display: block; }
+/* Preserve room for the chat list on shorter terminals. */
+.-short #braille-mascot { width: 24; height: 12; }
+.-tiny #braille-mascot, .-swapped #braille-mascot { display: none; }
 
 /* On a narrow terminal only one side panel fits; Ctrl+B swaps them */
-.-narrow #left { display: none; }
+.-narrow #left, .-narrow #account-balance { display: none; }
 .-narrow.-swapped #left { display: block; }
 .-narrow.-swapped #right { display: none; }
 .-wide.-swapped #left { display: none; }
 
-Footer { background: $surface; }
+/* On compact terminals Ctrl+B cycles conversation, chats and overview. */
+.-compact #left, .-compact #right,
+.-compact #model, .-compact #account-balance, .-compact #braille-mascot { display: none; }
+.-compact #masthead { padding: 0 1; }
+.-compact #brand { width: auto; margin: 0 1 0 0; }
+.-compact #account-badge { width: 1fr; margin: 0; }
+.-compact #clock { margin-left: 1; }
+.-compact.-compact-chats #right, .-compact.-compact-overview #left {
+    display: block;
+    width: 100%;
+    border: none;
+}
+.-compact.-compact-chats #centre, .-compact.-compact-overview #centre { display: none; }
+.-compact .chat-log { padding: 1 1; }
+
+Footer { background: $surface; padding: 0 1; }
+
+/* The loading screen */
+LoadingScreen { align: center middle; }
+#loading {
+    width: 64;
+    max-width: 95%;
+    height: auto;
+    max-height: 100%;
+    padding: 1 2;
+    background: $surface;
+    border: round $accent;
+    border-title-color: $accent;
+    border-title-style: bold;
+    align-horizontal: center;
+}
+#loading-steps { width: 100%; height: auto; }
+.-tiny #loading #braille-mascot { display: none; }
 
 /* Pop-up windows */
-Dialog { align: center middle; background: black 70%; }
+Dialog, ChoiceDialog { align: center middle; background: black 70%; }
+#choices {
+    height: auto;
+    max-height: 100%;
+    margin-top: 1;
+    padding: 0;
+    border: none;
+    background: $surface;
+}
+#choices:focus { border: none; background-tint: transparent; }
+#choices > .option-list--option-highlighted { background: $selection; }
 #dialog {
     width: 62;
     max-width: 95%;
@@ -92,10 +180,11 @@ Dialog { align: center middle; background: black 70%; }
     border-title-style: bold;
 }
 #dialog Label { margin-top: 1; color: $foreground; }
-#dialog .intro { margin-bottom: 0; }
 #dialog .intro { height: auto; color: $dim; }
 #dialog Input { border: none; background: $panel; height: 1; padding: 0 1; }
-#dialog Input:focus { background: #2a0f14; }
+#dialog Input:focus { background: $selection; }
+.-tiny #dialog Label, .-short #dialog Label, .-medium #dialog Label { margin-top: 0; }
+.-short #dialog .buttons, .-tiny #dialog .buttons { margin-top: 0; }
 .-tall #dialog Input { border: round $line; background: $background; height: 3; }
 .-tall #dialog Input:focus { border: round $accent; }
 #dialog .error { height: auto; color: $error; display: none; }

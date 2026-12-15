@@ -5,6 +5,7 @@ import json
 import threading
 
 import pytest
+from textual import events
 from textual.widgets import Input, OptionList, Static
 
 from aria import account_repository as accounts
@@ -14,9 +15,10 @@ from aria import journal as journals
 from aria.assistant import MAX_CONTEXT_MESSAGES, Conversation
 from aria.local import database
 from aria.tools import ToolRunner
-from aria.tui import logo, panels
+from aria.tui import panels
 from aria.tui.app import AriaApp, ChatLog, Composer
 from aria.tui.dialogs import ChatNameDialog, ReminderDialog, SetupDialog
+from aria.tui.loading import LoadingScreen
 from aria.tui.theme import GREEN, RED
 
 PLAN = {"symbol": "TEST", "entry": 20000, "stop": 20020, "target": 19950}
@@ -67,7 +69,8 @@ def workspace(tmp_path, monkeypatch):
 @pytest.fixture
 def ready(workspace):
     accounts.create_account(account_size=8000, risk_fraction=0.01, leverage=1,
-                            account_currency="GBP", user_name="Sam")
+                            account_currency="GBP", user_name="Sam", kind="paper",
+                            max_margin_fraction=0.5)
     instruments.save_futures_instrument(
         symbol="TEST", name="Test Future", quote_currency="EUR", contract_multiplier=1,
         tick_size=1, initial_margin=600, initial_margin_currency="GBP")
@@ -76,10 +79,17 @@ def ready(workspace):
 
 def drive(script, model=None, size=(140, 44)):
     """Run the app and pass the script a small helper."""
-    app = AriaApp(client=model or Model())
+    app = AriaApp(client=model or Model(), loading_seconds=0)
 
     async def run():
         async with app.run_test(size=size) as pilot:
+            for _ in range(200):
+                await pilot.pause(0.01)
+                if not isinstance(app.screen, LoadingScreen) and (
+                    (len(app.screen_stack) > 1 and app.focused is not None)
+                    or (len(app.screen_stack) == 1 and not app.starting)
+                ):
+                    break
             await pilot.pause()
             await script(app, Helper(app, pilot))
 
@@ -120,6 +130,7 @@ class Helper:
 
     async def new_chat(self, name):
         await self.press("ctrl+n")
+        await self.until(lambda: isinstance(self.app.focused, Input))
         self.app.screen.query_one(Input).value = name
         await self.press("enter")
         await self.until(lambda: self.session.chat.title == name)
@@ -134,7 +145,7 @@ def test_first_opening_asks_questions_in_a_pop_up(workspace):
         await user.press("escape")
         await user.press("ctrl+n")
         assert isinstance(app.screen, SetupDialog)
-        for field, value in (("name", "Sam"), ("currency", "pounds"), ("size", "-1"), ("risk", "1")):
+        for field, value in (("name", "Sam"), ("kind", "paper"), ("currency", "pounds"), ("size", "-1"), ("risk", "1")):
             app.screen.query_one(f"#{field}", Input).value = value
         await user.pilot.click("#save")
         assert "three-letter" in str(app.screen.query_one("#currency-error", Static).render())
@@ -155,7 +166,7 @@ def test_first_opening_asks_questions_in_a_pop_up(workspace):
 @pytest.mark.parametrize("size", [(140, 44), (100, 30), (80, 24)])
 def test_every_setup_field_and_button_fits(workspace, size):
     async def script(app, user):
-        for selector in ("#name", "#currency", "#size", "#risk", "#save", "#cancel"):
+        for selector in ("#name", "#kind", "#margin", "#currency", "#size", "#risk", "#save", "#cancel"):
             region = app.screen.query_one(selector).region
             assert region.height and app.screen.region.contains_region(region), selector
 
@@ -209,10 +220,12 @@ def test_plan_and_close_a_trade_in_the_app(ready):
         await user.question("Save this to the journal")
         await user.enter("y")
         await user.until(lambda: not user.session.busy)
+        assert app.mascot.state == "success"
         assert "+112.20 GBP" in str(app.query_one("#performance", Static).render())
         text = "\n".join(text for _, text in user.shown())
         assert "Position size: 4 contract(s)" in text
-        assert "Create the journal for this plan? [Y/n] yes" in text
+        assert "Create the journal for this plan in PAPER · Main? [Y/n] yes" in text
+        await user.until(lambda: app.mascot.state == "idle")
 
     drive(script)
     journal = json.loads(journals.journal_paths()[0].read_text())
@@ -239,6 +252,39 @@ def test_notes_question_takes_several_lines(ready):
     assert json.loads(journals.journal_paths()[0].read_text())["review"]["trader_notes"] == ["first", "second"]
 
 
+def test_open_journal_deletion_requires_explicit_confirmation(ready):
+    model = Model()
+
+    async def script(app, user):
+        await user.enter(PLAN_TEXT)
+        await user.question("How many GBP")
+        await user.enter("0.85")
+        await user.question("Create the journal")
+        await user.enter("yes")
+        await user.until(lambda: not user.session.busy)
+        path, = journals.journal_paths()
+        trade_id = json.loads(path.read_text())["trade_id"]
+        command = f"Please delete open journal {trade_id}"
+
+        await user.enter(command)
+        await user.question(f"Permanently delete journal {trade_id} (TEST short) from PAPER · Main?")
+        await user.enter("")
+        await user.until(lambda: not user.session.busy)
+        assert path.exists()
+        assert user.shown()[-1] == ("aria", "Deletion cancelled.")
+
+        await user.enter(command)
+        await user.question("Permanently delete")
+        await user.enter("yes")
+        await user.until(lambda: not user.session.busy)
+        assert not path.exists()
+        assert user.shown()[-1] == ("aria", f"Journal {trade_id} deleted.")
+        assert "None waiting." in str(app.query_one("#plans", Static).render())
+        assert len(model.seen) == 1
+
+    drive(script, model=model)
+
+
 def test_escape_cancels_a_question_and_saves_nothing(ready):
     async def script(app, user):
         await user.enter(PLAN_TEXT)
@@ -256,12 +302,22 @@ def test_escape_cancels_a_question_and_saves_nothing(ready):
     assert not journals.journal_paths()
 
 
-def test_failed_reply_is_shown_and_the_chat_still_works(ready):
+def test_model_and_tool_errors_are_shown_and_the_chat_still_works(ready, monkeypatch):
+    def unavailable_report(*args, **kwargs):
+        raise OSError("report unavailable")
+
+    monkeypatch.setattr(analysis, "build_report", unavailable_report)
+
     async def script(app, user):
         await user.say("fail")
         assert user.shown()[-1] == ("notice", "That didn't work: model broke")
+        assert app.mascot.state == "error"
         await user.say("hello")
         assert user.shown()[-1][0] == "aria"
+        assert app.mascot.state == "idle"
+        await user.say("show my performance")
+        assert user.shown()[-1] == ("aria", "I couldn't do that: report unavailable")
+        assert app.mascot.state == "error"
 
     drive(script)
 
@@ -396,28 +452,97 @@ def test_missing_ollama_is_shown(ready):
 
 @pytest.mark.parametrize(
     ("size", "visible"),
-    [((140, 44), {"mascot", "wordmark", "left", "right"}), ((140, 32), {"head", "wordmark", "left", "right"}),
-     ((80, 24), {"wordmark", "right"})],
+    [
+        ((140, 44), {"braille-mascot", "left", "right"}),
+        ((140, 32), {"braille-mascot", "left", "right"}),
+        ((80, 24), {"braille-mascot", "right"}),
+        ((80, 20), {"right"}),
+    ],
 )
 def test_logo_is_top_right_and_layout_fits(ready, size, visible):
     async def script(app, user):
-        ids = ("mascot", "head", "wordmark", "left", "right")
+        ids = ("braille-mascot", "left", "right")
         assert {i for i in ids if app.query_one(f"#{i}").region.height} == visible
-        word = app.query_one("#wordmark").region
-        assert word.x > size[0] / 2 and word.right <= size[0] and word.y < size[1] / 2
+        assert not app.query("#wordmark")
+        chat_list = app.query_one("#chat-list").region
+        assert chat_list.x > size[0] / 2 and chat_list.right <= size[0]
+        if app.mascot.region.height:
+            assert app.mascot.region.x > size[0] / 2
+            assert app.mascot.region.right <= size[0] and app.mascot.region.bottom <= chat_list.y
+            assert app.mascot.content_size == ((28, 14) if size[1] >= 30 else (24, 12))
         assert app.query_one(Composer).region.bottom < size[1]
         await user.press("ctrl+b")
         assert bool(app.query_one("#left").region.height) is ("left" not in visible)
+        assert app.mascot.region.height == 0 and app.mascot._timer is None
 
     drive(script, size=size)
 
 
-def test_logo_pixels_are_even_and_use_known_colours():
-    for pixels in (logo.MASCOT, logo.MASCOT_HEAD, logo.WORDMARK):
-        assert len(pixels) % 2 == 0
-        assert len({len(row) for row in pixels}) == 1
-        assert set("".join(pixels)) <= set(logo.PALETTE) | {"."}
-        assert logo.render(pixels).plain.count("\n") == len(pixels) // 2 - 1
+def test_compact_layout_cycles_views_and_keeps_the_draft(ready):
+    async def script(app, user):
+        composer = app.query_one(Composer)
+        chat_list = app.query_one(OptionList)
+        overview = app.query_one("#left")
+
+        assert composer.region.width >= 46
+        assert app.query_one("#state").region.height == 1
+        composer.load_text("working draft")
+        await user.press("ctrl+b")
+        assert chat_list.region.width >= 46
+        assert app.focused is chat_list
+        assert not composer.region.height
+
+        await user.press("ctrl+b")
+        assert overview.region.width == 48
+        assert app.focused is overview
+        assert not chat_list.region.height
+
+        await user.press("ctrl+b")
+        assert not overview.region.height
+        assert app.focused is composer
+        assert composer.text == "working draft"
+
+        await user.press("ctrl+b", "enter")
+        assert app.focused is composer
+        assert composer.text == "working draft"
+
+    drive(script, size=(48, 18))
+
+
+def test_mascot_thinks_pulses_on_tokens_and_rests_while_waiting(ready):
+    begin_stream = threading.Event()
+    finish_stream = threading.Event()
+
+    class StreamingModel(Model):
+        def stream_chat(self, messages, tools, *, on_token, response_format=None):
+            begin_stream.wait(5)
+            on_token()
+            finish_stream.wait(5)
+            return self.chat(messages, tools, response_format=response_format)
+
+    async def script(app, user):
+        mascot = app.mascot
+        assert mascot.state == "idle"
+        try:
+            await user.enter(PLAN_TEXT)
+            assert user.session.busy and mascot.state == "thinking"
+            begin_stream.set()
+            await user.until(lambda: mascot.state == "working")
+            assert mascot._last_token is not None
+        finally:
+            begin_stream.set()
+            finish_stream.set()
+
+        await user.question("How many GBP")
+        assert mascot.state == "idle"
+        await user.press("escape")
+        await user.until(lambda: not user.session.busy)
+        app.post_message(events.AppBlur())
+        await user.until(lambda: mascot._timer is None)
+        app.post_message(events.AppFocus())
+        await user.until(lambda: mascot._timer is not None)
+
+    drive(script, StreamingModel(), size=(80, 24))
 
 
 def test_profit_is_green_loss_is_red_and_values_are_not_coloured_by_the_heading():

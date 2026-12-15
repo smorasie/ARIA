@@ -5,12 +5,13 @@ import sys
 from datetime import datetime, timezone
 
 from aria import account_repository as accounts
+from aria import account_scope, account_setup
 from aria import analysis
 from aria import assistant
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
-from aria import prompts
+from aria import journal_scan, prompts
 from aria.local import database
 from aria.paths import require_project_folder
 from aria.position_calculator import position_calculator
@@ -23,14 +24,54 @@ def _argument_number(text: str) -> int | float:
         raise argparse.ArgumentTypeError(str(error)) from None
 
 
+def _selected(args) -> dict | None:
+    """Return the account named with ``--account``, or the only one."""
+    if name := getattr(args, "account", None):
+        return accounts.find_account(name)
+    try:
+        return accounts.retrieve_active_account()
+    except accounts.AccountChoiceError as error:
+        raise ValueError(f"{error} Add --account NAME.") from None
+
+
+def _required(args) -> dict:
+    account = _selected(args)
+    return accounts.validate_account(account["account_key"] if account else None)
+
+
+def _confirm_live(label: str, account: dict) -> bool:
+    """Commands only ask before saving to a live account, where Enter means no."""
+    if account["kind"] != "live":
+        return True
+    name = accounts.display_name(account)
+    if prompts.confirm_for_account(f"{label} {name}?", account):
+        return True
+    print(f"Nothing was saved to {name}.")
+    return False
+
+
+def _account_of(args, journal: dict) -> dict:
+    """Return a journal's account, checking it against ``--account`` if given."""
+    chosen = accounts.find_account(args.account) if args.account else None
+    key = chosen["account_key"] if chosen else journals.account_id_of(journal)
+    journals.require_account(journal, key or "")
+    return accounts.validate_account(key)
+
+
 def _setup(args) -> int:
-    existing = accounts.retrieve_active_account()
+    existing = _selected(args)
     risk_fraction = None if args.risk_percent is None else args.risk_percent / 100
+    margin = None if args.margin_cap is None else args.margin_cap / 100
     if existing is None:
         name = args.name
         if not name and not (args.account_size and risk_fraction and args.currency):
             name = input("Your name: ").strip() or None
         account = accounts.create_account(
+            kind=args.kind or prompts.ask_until_valid("Paper or live?", accounts.clean_kind),
+            label=args.label or "Main",
+            max_margin_fraction=(
+                float(prompts.DEFAULT_MARGIN_PERCENT) / 100 if margin is None else margin
+            ),
             user_name=name,
             account_size=args.account_size or prompts.ask_number("Account size"),
             risk_fraction=risk_fraction or prompts.ask_number("Risk per trade (%)") / 100,
@@ -39,7 +80,18 @@ def _setup(args) -> int:
         )
         print("Account saved.")
     else:
+        if args.kind and args.kind != existing["kind"]:
+            raise ValueError(
+                "An account can't change between paper and live. "
+                "Add another with: aria account add"
+            )
+        if not _confirm_live("Save these changes to", existing):
+            return 0
+        key = existing["account_key"]
         account = accounts.update_account(
+            account_key=key,
+            label=args.label,
+            max_margin_fraction=margin,
             account_size=args.account_size,
             risk_fraction=risk_fraction,
             leverage=args.leverage,
@@ -48,8 +100,12 @@ def _setup(args) -> int:
         )
         # Stating the account size counts as confirming it for the weekly reminder.
         if args.account_size is not None:
-            account = accounts.confirm_account()
+            account = accounts.confirm_account(key)
         print("Account updated.")
+    print(
+        f"{accounts.display_name(account)} | "
+        f"margin cap {account['max_margin_fraction'] * 100:g}%"
+    )
     print(
         f"{account['account_size']:,.2f} {account['account_currency']} | "
         f"risk {account['risk_fraction'] * 100:g}% | leverage {account['leverage']:g}"
@@ -57,9 +113,39 @@ def _setup(args) -> int:
     return 0
 
 
+def _account_list(_args) -> int:
+    print(account_scope.accounts_summary().replace("### ", ""))
+    for account in accounts.list_accounts():
+        print(f"Use --account {accounts.slug(account)} for {accounts.display_name(account)}")
+    return 0
+
+
+def _account_add(_args) -> int:
+    account = prompts.ask_new_account()
+    print(f"{accounts.display_name(account)} saved as {accounts.slug(account)}.")
+    return 0
+
+
+def _account_assign(_args) -> int:
+    if not account_setup.review().groups:
+        print("Every readable journal has an account.")
+    return 0
+
+
+def _home_currency(args) -> str | None:
+    """Rates and margins are shared, so accounts in one currency don't need choosing."""
+    if not args.account:
+        currencies = {account["account_currency"] for account in accounts.list_accounts()}
+        if len(currencies) == 1:
+            return currencies.pop()
+    account = _selected(args)
+    return account["account_currency"] if account else None
+
+
 def _rate(args) -> int:
-    account = accounts.validate_account()
-    home = account["account_currency"]
+    home = _home_currency(args)
+    if home is None:
+        raise accounts.AccountNotFoundError("No account profile exists to validate.")
     if args.currency:
         if args.value is None:
             raise ValueError("Give the rate too, for example: aria rate EUR 0.84")
@@ -78,12 +164,11 @@ def _rate(args) -> int:
 def _instrument_add(args) -> int:
     margin_currency = args.margin_currency
     if margin_currency is None:
-        account = accounts.retrieve_active_account()
-        if account is None:
+        margin_currency = _home_currency(args)
+        if margin_currency is None:
             raise accounts.AccountNotFoundError(
                 "Set your home currency first with: aria setup"
             )
-        margin_currency = account["account_currency"]
     saved = instruments.save_futures_instrument(
         symbol=args.symbol,
         name=args.name,
@@ -94,7 +179,6 @@ def _instrument_add(args) -> int:
         initial_margin_currency=margin_currency,
         commission_round_turn_quote=args.commission,
         slippage_ticks=args.slippage_ticks,
-        max_margin_fraction=args.max_margin_fraction,
         exchange=args.exchange,
     )
     print(f"Saved {saved['symbol']} ({saved['name']}).")
@@ -111,7 +195,7 @@ def _instrument_list(_args) -> int:
 
 
 def _plan(args) -> int:
-    account = prompts.remind_if_account_is_old(accounts.validate_account())
+    account = prompts.remind_if_account_is_old(_required(args))
     instrument = instruments.get_instrument(args.symbol)
     if instrument["instrument_type"] != "futures":
         raise ValueError("Only futures can be planned from the terminal for now.")
@@ -128,7 +212,7 @@ def _plan(args) -> int:
         instrument,
         {"entry": entry, "stop": stop, "target": target, "quote_to_account_rate": rate},
     )
-    print(f"\n{summary}\n")
+    print(f"\n### {accounts.display_name(account)}\n{summary}\n")
 
     if args.no_journal:
         print("No journal created (--no-journal).")
@@ -156,11 +240,13 @@ def _plan(args) -> int:
         ):
             analysis[key] = prompts.ask_bullets(label)
 
+    if not _confirm_live("Create this journal in", account):
+        return 0
     path = journals.create_journal(
         data,
         strategy=strategy,
         session=args.session,
-        account_type=args.account_type,
+        account=account,
         market_context=market_context,
         analysis=analysis,
     )
@@ -168,28 +254,32 @@ def _plan(args) -> int:
     return 0
 
 
-def _choose_open_trade() -> str:
-    planned = journals.planned_journals()
+def _choose_open_trade(args) -> str:
+    chosen = accounts.find_account(args.account) if args.account else None
+    planned = journals.planned_journals(chosen["account_key"] if chosen else None)
     if not planned:
         raise journals.JournalNotFoundError("No planned trades are waiting to be closed.")
     if len(planned) == 1:
         return planned[0]["trade_id"]
+    names = {a["account_key"]: accounts.display_name(a) for a in accounts.list_accounts()}
     print("Planned trades:")
     for journal in planned:
         print(
             f"  {journal['trade_id']}  {journal['instrument']['symbol']}  "
-            f"{journal['plan']['direction']}  {journal['plan']['strategy'] or ''}"
+            f"{journal['plan'].get('direction')}  {journal['plan'].get('strategy') or ''}  "
+            f"{names.get(journals.account_id_of(journal), 'no account')}"
         )
     return input("Trade ID to close: ").strip()
 
 
 def _close(args) -> int:
-    trade_id = args.trade_id or _choose_open_trade()
+    trade_id = args.trade_id or _choose_open_trade(args)
     journal = journals.load_journal(trade_id)
+    account = _account_of(args, journal)
     plan = journal["plan"]
     currency = journal["instrument"]["account_currency"]
     print(
-        f"Closing {trade_id}: {journal['instrument']['symbol']} {plan['direction']}, "
+        f"Closing {trade_id} in {accounts.display_name(account)}: {journal['instrument']['symbol']} {plan['direction']}, "
         f"planned {plan['risk']['planned_position_size']} contract(s)"
     )
 
@@ -219,6 +309,8 @@ def _close(args) -> int:
         )
     notes = prompts.ask_bullets("Final thoughts")
     followed_plan = prompts.ask_yes_no("Did you follow the plan?")
+    if not _confirm_live("Save this closed trade to", account):
+        return 0
 
     closed_journal = journals.close_journal(
         trade_id,
@@ -243,10 +335,20 @@ def _close(args) -> int:
 
 
 def _skip(args) -> int:
-    trade_id = args.trade_id or _choose_open_trade()
+    trade_id = args.trade_id or _choose_open_trade(args)
+    account = _account_of(args, journals.load_journal(trade_id))
     note = args.reason or prompts.ask_optional("Why not? ")
+    if not _confirm_live("Mark this plan as not taken in", account):
+        return 0
     journals.mark_not_taken(trade_id, note)
     print(f"Trade {trade_id} marked as not taken. It won't count in your results.")
+    return 0
+
+
+def _delete(args) -> int:
+    key = accounts.find_account(args.account)["account_key"] if args.account else None
+    trade_id = prompts.confirm_journal_deletion(args.trade_id, key)
+    print(f"Journal {trade_id} deleted." if trade_id else "Deletion cancelled.")
     return 0
 
 
@@ -266,14 +368,28 @@ def _report_period(args) -> analysis.Period:
 
 
 def _stats(args) -> int:
-    account = accounts.retrieve_active_account()
-    report, _ = analysis.build_report(
-        analysis.load_journal_data(),
-        _report_period(args),
-        home_currency=account["account_currency"] if account else None,
-        account_type=args.account_type,
-    )
-    print(report)
+    """Report each account on its own: paper and live are never added together."""
+    period = _report_period(args)
+    found = [accounts.find_account(args.account)] if args.account else accounts.list_accounts()
+    if args.account_type:
+        found = [account for account in found if account["kind"] == args.account_type]
+    if not found:
+        wanted = f"{args.account_type} " if args.account_type else ""
+        raise accounts.AccountNotFoundError(f"No {wanted}account exists.")
+    data = analysis.load_journal_data()
+    for position, account in enumerate(found):
+        report, _ = analysis.build_report(
+            data.for_account(account["account_key"]),
+            period,
+            home_currency=account["account_currency"],
+            account_name=accounts.display_name(account),
+        )
+        print(("\n" if position else "") + report)
+    if waiting := journal_scan.scan().unassigned:
+        print(
+            f"\nJournals with no account, not counted: {waiting}. "
+            "Run: aria account assign"
+        )
     return 0
 
 
@@ -282,16 +398,22 @@ def _in_terminal() -> bool:
 
 
 def _chat(args) -> int:
+    name = getattr(args, "account", None)
     if _in_terminal() and not getattr(args, "plain", False):
+        if name:
+            raise ValueError("--account is for aria chat --plain. In the app, press F3.")
         from aria.tui.app import run_app  # imported here so commands start quickly
 
         return run_app(getattr(args, "model", None))
-    account = accounts.retrieve_active_account()
-    if account is None:
+    found = account_setup.review()
+    if not accounts.list_accounts():
+        if found.unassigned:
+            print("ARIA needs an account before it can chat.")
         prompts.first_run_setup()
-    else:
-        prompts.remind_if_account_is_old(account)
-    return assistant.run_chat(getattr(args, "model", None))
+        # They may not all belong to the first account, so they are still asked about next time.
+    account = accounts.find_account(name) if name else account_setup.choose_chat_account()
+    account = prompts.remind_if_account_is_old(account)
+    return assistant.run_chat(getattr(args, "model", None), account["account_key"])
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -304,10 +426,31 @@ def build_parser() -> argparse.ArgumentParser:
 
     chat = commands.add_parser("chat", help="open ARIA and talk in plain English (the default)")
     chat.add_argument("--model", help="Ollama model; defaults to ARIA_MODEL")
+    chat.add_argument("--account", help="the account for a plain chat, such as live-us")
     chat.add_argument("--plain", action="store_true", help="simple text chat, without the app")
     chat.set_defaults(handler=_chat)
 
-    setup = commands.add_parser("setup", help="create or update your account profile")
+    account = commands.add_parser("account", help="list, add or assign accounts")
+    account_commands = account.add_subparsers(dest="action", required=True)
+    listing = account_commands.add_parser("list", help="show every account")
+    listing.set_defaults(handler=_account_list)
+    new = account_commands.add_parser("add", help="add a paper or live account")
+    new.set_defaults(handler=_account_add)
+    assign = account_commands.add_parser("assign", help="give unassigned journals an account")
+    assign.set_defaults(handler=_account_assign)
+
+    # Every command that works on one account takes the same option.
+    scoped = argparse.ArgumentParser(add_help=False)
+    scoped.add_argument("--account", help="the account, such as live-us")
+
+    setup = commands.add_parser(
+        "setup", parents=[scoped], help="create your first account or update one"
+    )
+    setup.add_argument("--kind", choices=accounts.KINDS, help="paper or live, for a new account")
+    setup.add_argument("--label", help="the account's short name, such as US")
+    setup.add_argument(
+        "--margin-cap", type=_argument_number, help="most of the account to use as margin, in %%"
+    )
     setup.add_argument("--name", help="your name")
     setup.add_argument("--account-size", type=_argument_number)
     setup.add_argument("--risk-percent", type=_argument_number)
@@ -317,7 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     setup.set_defaults(handler=_setup)
 
-    rate = commands.add_parser("rate", help="show or set exchange rates")
+    rate = commands.add_parser("rate", parents=[scoped], help="show or set exchange rates")
     rate.add_argument("currency", nargs="?")
     rate.add_argument(
         "value", nargs="?", type=_argument_number, help="home currency per 1 unit"
@@ -326,7 +469,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     instrument = commands.add_parser("instrument", help="manage instruments")
     instrument_commands = instrument.add_subparsers(dest="action", required=True)
-    add = instrument_commands.add_parser("add", help="add or replace a futures contract")
+    add = instrument_commands.add_parser(
+        "add", parents=[scoped], help="add or replace a futures contract"
+    )
     add.add_argument("symbol")
     add.add_argument("--name", required=True)
     add.add_argument("--quote-currency", required=True)
@@ -343,14 +488,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add.add_argument("--commission", type=_argument_number, default=0)
     add.add_argument("--slippage-ticks", type=int, default=0)
-    add.add_argument("--max-margin-fraction", type=_argument_number, default=0.5)
     add.add_argument("--exchange")
     add.set_defaults(handler=_instrument_add)
     list_parser = instrument_commands.add_parser("list", help="list saved instruments")
     list_parser.set_defaults(handler=_instrument_list)
 
     plan = commands.add_parser(
-        "plan", help="calculate a position size and create a journal"
+        "plan", parents=[scoped], help="calculate a position size and create a journal"
     )
     plan.add_argument("symbol")
     plan.add_argument("--entry", type=_argument_number)
@@ -363,14 +507,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("--strategy")
     plan.add_argument("--session")
-    plan.add_argument("--account-type", default="paper")
     plan.add_argument("--notes", action="store_true", help="also ask for analysis notes")
     plan.add_argument(
         "--no-journal", action="store_true", help="calculate only, for a what-if"
     )
     plan.set_defaults(handler=_plan)
 
-    close = commands.add_parser("close", help="record the result of a trade")
+    close = commands.add_parser("close", parents=[scoped], help="record the result of a trade")
     close.add_argument("trade_id", nargs="?")
     close.add_argument("--entry", type=_argument_number, help="actual opening price")
     close.add_argument("--exit", type=_argument_number, help="actual closing price")
@@ -385,17 +528,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     close.set_defaults(handler=_close)
 
-    skip = commands.add_parser("skip", help="mark a plan as not taken")
+    skip = commands.add_parser("skip", parents=[scoped], help="mark a plan as not taken")
     skip.add_argument("trade_id", nargs="?")
     skip.add_argument("--reason")
     skip.set_defaults(handler=_skip)
 
-    stats = commands.add_parser("stats", help="show expectancy and what works best")
+    delete = commands.add_parser("delete", parents=[scoped], help="permanently delete an open journal")
+    delete.add_argument("trade_id", nargs="?")
+    delete.set_defaults(handler=_delete)
+
+    stats = commands.add_parser("stats", parents=[scoped], help="show expectancy and what works best")
     period = stats.add_mutually_exclusive_group()
     period.add_argument("--last-month", action="store_true")
     period.add_argument("--month", help="a month such as 2026-11")
     period.add_argument("--days", type=int, help="the last number of days")
-    stats.add_argument("--account-type", help="only this type, such as paper")
+    stats.add_argument("--account-type", choices=accounts.KINDS, help="only paper or only live")
     stats.set_defaults(handler=_stats)
     return parser
 
