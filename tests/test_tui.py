@@ -219,9 +219,12 @@ def test_plan_and_close_a_trade_in_the_app(ready):
         await user.enter(CLOSE_TEXT)
         await user.question("Save this to the journal")
         await user.enter("y")
+        await user.question("Update PAPER · Main balance 8,000.00 → 8,112.20 GBP")
+        await user.enter("y")
         await user.until(lambda: not user.session.busy)
         assert app.mascot.state == "success"
         assert "+112.20 GBP" in str(app.query_one("#performance", Static).render())
+        assert "8,112.20 GBP" in str(app.query_one("#account", Static).render())
         text = "\n".join(text for _, text in user.shown())
         assert "Position size: 4 contract(s)" in text
         assert "Create the journal for this plan in PAPER · Main? [Y/n] yes" in text
@@ -246,6 +249,8 @@ def test_notes_question_takes_several_lines(ready):
         await user.enter("- first\n\n- second")
         await user.question("Save this")
         await user.enter("")
+        await user.question("Update PAPER")
+        await user.enter("n")
         await user.until(lambda: not user.session.busy)
 
     drive(script)

@@ -32,6 +32,10 @@ class AccountArchivedError(AccountNotFoundError):
     """Raised when an operation would use an archived account."""
 
 
+class BalanceChangedError(RuntimeError):
+    """Raised when a balance moved after the user was shown it."""
+
+
 class AccountChoiceError(RuntimeError):
     """Raised when several accounts exist and none was chosen."""
 
@@ -393,12 +397,14 @@ def update_account(
     max_margin_fraction: float | None = None,
     label: str | None = None,
     start_balance: int | float | None = None,
+    expected_size: int | float | None = None,
 ) -> dict[str, object]:
     """Update supplied fields on one account and return it.
 
     Omitted values (``None``) remain unchanged. Updating profile data advances
     ``updated_at`` but leaves ``last_confirmed_at`` as the last explicit confirmation.
-    The user's name is the same on every account.
+    The user's name is the same on every account. ``expected_size`` makes the update
+    fail if the balance is no longer the one the user was shown.
     """
     fields = _validated_profile_fields(
         account_size=account_size,
@@ -416,6 +422,8 @@ def update_account(
         account = _chosen(conn, account_key)
         if account is None:
             raise AccountNotFoundError("No account profile exists to update.")
+        if expected_size is not None and account["account_size"] != expected_size:
+            raise BalanceChangedError("The balance changed while the question waited.")
         if "label" in fields:
             for other in _every_account(conn):
                 if other["id"] != account["id"] and (

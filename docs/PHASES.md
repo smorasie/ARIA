@@ -74,6 +74,7 @@ The core is done. The remaining tasks can wait until they are needed.
 | ⬜ | 1.10 Balance history: deposits, withdrawals and resets |
 | ✅ | 1.11 Archive, restore and reset accounts |
 | ✅ | 1.12 Start balance, and what each account earned or lost since |
+| ✅ | 1.13 Update the balance when a trade closes, after confirmation |
 
 ## Phase 2 — Trade journal
 

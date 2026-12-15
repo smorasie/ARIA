@@ -403,7 +403,7 @@ def _close(args) -> int:
         f"net {result['net_pnl']:.2f} {currency} ({source})"
     )
     print(f"Journal updated: {journals.journal_path(trade_id)}")
-    print(prompts.balance_hint(account))
+    prompts.offer_balance_update(account["account_key"], closed_journal)
     return 0
 
 

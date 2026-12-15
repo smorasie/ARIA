@@ -465,7 +465,7 @@ class ToolRunner:
             f"Trade closed: {outcome['outcome']} | net {outcome['net_pnl']:.2f} "
             f"{currency} ({source})"
         )
-        console.show(prompts.balance_hint(account))
+        prompts.offer_balance_update(account["account_key"], closed)
         return {"shown_to_user": True, "trade_id": trade_id, "outcome": outcome["outcome"]}
 
     def _tool_mark_not_taken(self, trade_id=None, reason=None) -> dict:

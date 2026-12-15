@@ -254,7 +254,7 @@ def test_closed_trade_prices_cannot_start_a_new_plan(ready, answers):
     _planned(ready, answers)
     runner = ToolRunner()
     runner.record_user_message(CLOSE_TEXT)
-    answers("y")
+    answers("y", "n")
     closed = json.loads(
         runner.run("close_trade", {**CLOSE_ARGS, "notes": ["Waited for confirmation"]})
     )
@@ -337,7 +337,7 @@ CLOSE_ARGS = {
 
 def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, capsys):
     path = _planned(ready, answers)
-    answers("y")  # confirm; the saved rate is fresh, so no rate question
+    answers("y", "n")  # confirm, keep the balance; the saved rate is fresh, so no rate question
     # The model tries to reword the notes; Python uses the user's own bullets instead.
     model = ScriptedModel(
         _extracted(notes=["I displayed admirable patience."], **CLOSE_ARGS),
@@ -454,7 +454,7 @@ def test_declining_a_close_leaves_the_journal_unchanged(ready, answers):
 
 def test_negative_platform_pnl_keeps_its_sign(ready, answers):
     path = _planned(ready, answers)
-    answers("y")
+    answers("y", "n")
     model = ScriptedModel(_extracted(realised_pnl=42.5, **CLOSE_ARGS), _say("OK."))
 
     assistant.Conversation(model).send(f"{CLOSE_TEXT}\nPlatform says -42.5")
