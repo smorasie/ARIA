@@ -20,6 +20,8 @@ def _create_account(**overrides):
         "risk_fraction": 0.01,
         "leverage": 10,
         "account_currency": "USD",
+        "kind": "paper",
+        "max_margin_fraction": 0.5,
     }
     values.update(overrides)
     return accounts.create_account(**values)
@@ -29,9 +31,10 @@ def _insert_profile(conn, *, account_size=1_000):
     conn.execute(
         """INSERT INTO account_profiles (
                account_size, risk_fraction, leverage, account_currency,
-               created_at, updated_at, last_confirmed_at
-           ) VALUES (?, 0.01, 1, 'GBP', 'created', 'updated', 'confirmed')""",
-        (account_size,),
+               created_at, updated_at, last_confirmed_at,
+               account_key, label, kind, max_margin_fraction
+           ) VALUES (?, 0.01, 1, 'GBP', 'created', 'updated', 'confirmed', ?, ?, 'paper', 0.5)""",
+        (account_size, f"acct-{account_size}", f"P{account_size}"),
     )
 
 
@@ -61,7 +64,8 @@ def test_create_retrieve_update_confirm_and_delete_account(personal_database):
 
 
 @pytest.mark.parametrize(
-    "field", ["account_size", "risk_fraction", "leverage", "account_currency"]
+    "field",
+    ["account_size", "risk_fraction", "leverage", "account_currency", "kind", "max_margin_fraction"],
 )
 def test_create_account_rejects_none_for_required_fields(personal_database, field):
     with pytest.raises(ValueError, match=field):
@@ -69,7 +73,8 @@ def test_create_account_rejects_none_for_required_fields(personal_database, fiel
 
 
 @pytest.mark.parametrize(
-    "field", ["account_size", "risk_fraction", "leverage", "account_currency"]
+    "field",
+    ["account_size", "risk_fraction", "leverage", "account_currency", "kind", "max_margin_fraction"],
 )
 def test_create_account_rejects_omitted_required_fields(personal_database, field):
     values = {
@@ -77,6 +82,8 @@ def test_create_account_rejects_omitted_required_fields(personal_database, field
         "risk_fraction": 0.01,
         "leverage": 10,
         "account_currency": "USD",
+        "kind": "paper",
+        "max_margin_fraction": 0.5,
     }
     del values[field]
 
@@ -122,7 +129,7 @@ def test_update_rejects_invalid_values_without_changing_profile(
     assert accounts.retrieve_active_account() == original
 
 
-def test_create_account_rejects_a_second_profile(personal_database):
+def test_create_account_rejects_the_same_kind_and_name_twice(personal_database):
     first = _create_account()
 
     with pytest.raises(accounts.AccountAlreadyExistsError):
@@ -145,13 +152,13 @@ def test_operations_report_ambiguous_profiles(personal_database):
         _insert_profile(conn, account_size=1_000)
         _insert_profile(conn, account_size=2_000)
 
-    with pytest.raises(RuntimeError, match="Multiple account profiles"):
+    with pytest.raises(accounts.AccountChoiceError, match="choose one"):
         accounts.retrieve_active_account()
-    with pytest.raises(RuntimeError, match="Multiple account profiles"):
+    with pytest.raises(accounts.AccountChoiceError, match="choose one"):
         accounts.update_account(account_size=3_000)
-    with pytest.raises(RuntimeError, match="Multiple account profiles"):
+    with pytest.raises(accounts.AccountChoiceError, match="choose one"):
         accounts.confirm_account()
-    with pytest.raises(RuntimeError, match="Multiple account profiles"):
+    with pytest.raises(accounts.AccountChoiceError, match="choose one"):
         accounts.validate_account()
 
 

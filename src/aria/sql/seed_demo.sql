@@ -1,5 +1,9 @@
 -- Fictional demo account; the database records that this seed ran exactly once.
 INSERT INTO account_profiles (
+    account_key,
+    label,
+    kind,
+    max_margin_fraction,
     account_size,
     risk_fraction,
     leverage,
@@ -9,6 +13,10 @@ INSERT INTO account_profiles (
     last_confirmed_at 
 ) 
 SELECT 
+    'acct-demo',
+    'Demo',
+    'paper',
+    0.5,
     1000000,
     0.1,
     10,

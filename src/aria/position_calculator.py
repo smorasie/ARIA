@@ -340,7 +340,9 @@ def position_calculator(account: dict, instrument: dict, trade: dict):
             quote_to_account_rate=trade.get("quote_to_account_rate"),
             commission_round_turn_quote=instrument.get("commission_round_turn_quote", 0),
             slippage_ticks=instrument.get("slippage_ticks", 0),
-            max_margin_fraction=instrument.get("max_margin_fraction", 0.5),
+            # The cap belongs to the account. The instrument's is for bare calculator use.
+            max_margin_fraction=account.get("max_margin_fraction")
+            or instrument.get("max_margin_fraction", 0.5),
             instrument=instrument.get("symbol", "CUSTOM"),
             instrument_name=name or "Custom futures instrument",
             exchange=instrument.get("exchange") or "Custom",

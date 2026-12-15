@@ -10,7 +10,7 @@ from aria import analysis
 from aria import exchange_rates as rates
 from aria import journal as journals
 from aria import prompts
-from aria.tui.theme import DIM, GREEN, RED, YELLOW
+from aria.tui.theme import BADGE_TEXT, DIM, GREEN, PAPER, RED, YELLOW
 
 LABEL_WIDTH = 12
 
@@ -32,18 +32,62 @@ def _days_ago(days: int) -> str:
     return "today" if days < 1 else "yesterday" if days == 1 else f"{days} days ago"
 
 
+def badge(account: dict | None) -> Text:
+    if account is None:
+        return Text("NO ACCOUNT", style=DIM)
+    colour = RED if account["kind"] == "live" else PAPER
+    return Text.assemble(
+        (f" {account['kind'].upper()} ", f"bold {BADGE_TEXT} on {colour}"),
+        (f" {account['label']}", "bold"),
+    )
+
+
+def chat_tag(account: dict | None) -> Text:
+    if account is None:
+        return Text("no account", style=DIM)
+    live = account["kind"] == "live"
+    return Text(f"{'L' if live else 'P'}·{account['label']}", style=RED if live else PAPER)
+
+
+def accounts_panel(
+    data: analysis.JournalData, found: list[dict], current: str | None
+) -> Text:
+    text = _heading("ACCOUNTS")
+    for kind in ("live", "paper"):
+        group = [account for account in found if account["kind"] == kind]
+        if not group:
+            continue
+        text.append(f"\n{kind.upper()}", style=f"bold {DIM}")
+        for account in group:
+            key, currency = account["account_key"], account["account_currency"]
+            view = analysis.overview(data.for_account(key), currency)
+            net = view.summary.total if view.summary else 0
+            here = key == current
+            text.append(f"\n{'▸' if here else ' '} ", style=RED)
+            text.append(f"{account['label'][:8]:<8}", style="bold" if here else "")
+            text.append(f"{account['account_size']:>9,.0f}")
+            text.append(f"{net:>+9,.0f}", style=_result_style(net))
+    if not found:
+        text.append("\nNone set up yet.", style=DIM)
+    if loose := data.unassigned({account["account_key"] for account in found}):
+        text.append(f"\nUNASSIGNED {loose} · F3 to review", style=YELLOW)
+    return text
+
+
 def account_panel(account: dict | None) -> Text:
     text = _heading("ACCOUNT")
     if account is None:
-        text.append("\nNot set up yet.", style=DIM)
+        text.append("\nNone chosen for this chat. Press F3.", style=DIM)
         return text
     currency = account["account_currency"]
     size, risk = account["account_size"], account["risk_fraction"]
     age = prompts.confirmed_age(account, datetime.now(timezone.utc))
     _row(text, "Name", account.get("user_name") or "not given")
+    _row(text, "Account", accounts.display_name(account), "bold")
     _row(text, "Size", f"{size:,.2f} {currency}", "bold")
     _row(text, "Risk", f"{risk * 100:g}% per trade")
     _row(text, "Max risk", f"{size * risk:,.2f} {currency}")
+    _row(text, "Margin cap", f"{account['max_margin_fraction'] * 100:g}%")
     old = age >= prompts.ACCOUNT_REMINDER_AGE
     _row(text, "Updated", _days_ago(age.days), YELLOW if old else "")
     for record in rates.list_rates(currency):
@@ -80,8 +124,6 @@ def performance_panel(data: analysis.JournalData, account: dict | None) -> Text:
             text.append(symbol, style=_result_style(result))
         if summary.trades < analysis.MIN_RELIABLE_TRADES:
             text.append("\nSmall sample: early indication.", style=f"italic {DIM}")
-        if len(view.account_types) > 1:
-            text.append(f"\nMixes {', '.join(view.account_types)}.", style=f"italic {DIM}")
     if view.other_currencies:
         text.append(f"\nLeft out, other currency: {view.other_currencies}", style=DIM)
     if data.problems:
@@ -89,10 +131,13 @@ def performance_panel(data: analysis.JournalData, account: dict | None) -> Text:
     return text
 
 
-def plans_panel() -> Text:
+def plans_panel(account: dict | None) -> Text:
     text = _heading("OPEN PLANS")
+    if account is None:
+        text.append("\nNone waiting.", style=DIM)
+        return text
     try:
-        planned = journals.planned_journals()
+        planned = journals.planned_journals(account["account_key"])
         lines = [
             (plan["trade_id"], f"{plan['instrument']['symbol']} {plan['plan']['direction']}")
             for plan in planned
@@ -106,13 +151,23 @@ def plans_panel() -> Text:
         _row(text, trade_id, f" {description}")
     if len(lines) > 8:
         text.append(f"\nand {len(lines) - 8} older", style=DIM)
+    if lines:
+        text.append("\nIn chat: delete journal <trade ID>", style=DIM)
     return text
 
 
-def side_panels() -> tuple[Text, Text, Text]:
-    account = accounts.retrieve_active_account()
+def side_panels(current: str | None = None) -> tuple[Text, Text, Text, Text]:
+    """Return the left side's panels, for the account of the chat on screen."""
+    found = accounts.list_accounts()
+    account = next((item for item in found if item["account_key"] == current), None)
     data = analysis.load_journal_data()
-    return account_panel(account), performance_panel(data, account), plans_panel()
+    own = data.for_account(current) if account else analysis.JournalData([], [], data.problems)
+    return (
+        accounts_panel(data, found, current),
+        account_panel(account),
+        performance_panel(own, account),
+        plans_panel(account),
+    )
 
 
 _SIGNED_MONEY = re.compile(r"(?<![\w.])([+-])[\d,]+\.\d+R?")

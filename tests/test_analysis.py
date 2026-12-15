@@ -1,6 +1,7 @@
 """Statistics tests. Expected values are worked out by hand; all trades are synthetic."""
 
 import json
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 import pytest
@@ -20,6 +21,10 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "db" / "aria.sqlite3")
     monkeypatch.setattr(journals, "JOURNAL_DIR", tmp_path / "journals")
     database.initialize_database("personal")
+    accounts.create_account(
+        account_size=10_000, risk_fraction=0.01, leverage=1, account_currency="GBP",
+        kind="paper", max_margin_fraction=0.5,
+    )
     return tmp_path / "journals"
 
 
@@ -66,7 +71,8 @@ def _write_journal(minute=0, net=10.0, strategy="Breakout", status="closed", pla
         commission_round_turn_quote=2, slippage_ticks=2, instrument="TEST",
     )  # fmt: skip
     now = datetime(2026, 2, 10, 9, minute, tzinfo=timezone.utc)
-    path = journals.create_journal(data, now=now, strategy=strategy)
+    owner = accounts.retrieve_active_account()
+    path = journals.create_journal(data, now=now, strategy=strategy, account=owner)
     journal = json.loads(path.read_text(encoding="utf-8"))
     journal["execution"]["status"] = status
     if status == "closed":
@@ -174,6 +180,19 @@ def test_unreadable_journal_is_reported_and_not_guessed(workspace):
     assert f"Could not read {missing.name}: it has no net P&L" in report
 
 
+def test_journal_whose_id_does_not_match_its_file_name_is_reported(workspace):
+    path = _write_journal(minute=1, net=10.0)
+    renamed = path.with_name("260210-1342-test.json")
+    path.rename(renamed)
+
+    data = analysis.load_journal_data()
+
+    assert data.trades == []
+    assert data.problems == [
+        "260210-1342-test.json: trade_id 260210-0901 does not match the file name"
+    ]
+
+
 def test_backup_folder_and_other_files_are_ignored(workspace):
     _write_journal(net=10.0)
     backup = workspace / "backup-1"
@@ -213,15 +232,15 @@ def test_no_small_sample_warning_at_thirty_trades():
     assert "small sample" not in report
 
 
-def test_account_types_can_be_filtered_and_mixing_is_flagged():
-    data = _data(_trade(10, account_type="paper"), _trade(20, account_type="live"))
+def test_each_account_is_reported_on_its_own():
+    paper = replace(_trade(10), account_id="p")
+    live = replace(_trade(20), account_id="l")
 
-    mixed, _ = analysis.build_report(data)
-    paper, count = analysis.build_report(data, account_type="paper")
+    report, count = analysis.build_report(_data(paper, live).for_account("p"), account_name="PAPER · Main")
 
-    assert "this mixes account types (1 live, 1 paper)" in mixed
     assert count == 1
-    assert "Net result: +10.00" in paper
+    assert "Performance: PAPER · Main, All trades" in report
+    assert "Net result: +10.00" in report
 
 
 def test_other_currencies_are_left_out_not_added_together():
@@ -322,7 +341,7 @@ def test_stats_command(workspace, answers, capsys):
     _write_journal(net=10.0)
 
     assert cli.main(["stats", "--month", "2026-02"]) == 0
-    assert "Performance: February 2026" in capsys.readouterr().out
+    assert "Performance: PAPER · Main, February 2026" in capsys.readouterr().out
 
     assert cli.main(["stats", "--month", "2026-01"]) == 0
     assert "No closed trades" in capsys.readouterr().out

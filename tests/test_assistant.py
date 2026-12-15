@@ -74,7 +74,8 @@ def answers(monkeypatch):
 @pytest.fixture
 def ready(workspace):
     accounts.create_account(
-        account_size=10_000, risk_fraction=0.01, leverage=1, account_currency="GBP"
+        account_size=10_000, risk_fraction=0.01, leverage=1, account_currency="GBP",
+        kind="paper", max_margin_fraction=0.5,
     )
     instruments.save_futures_instrument(
         symbol="TEST",
@@ -359,6 +360,53 @@ def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, cap
     ]
 
 
+def _close_as_journal(path, trade_id, net_pnl):
+    """Copy a planned journal into a closed trade with the given id and result."""
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    journal["trade_id"] = trade_id
+    journal["metadata"]["date"] = f"20{trade_id[:2]}-{trade_id[2:4]}-{trade_id[4:6]}"
+    journal["execution"]["status"] = "closed"
+    journal["result"]["net_pnl"] = net_pnl
+    (path.parent / f"{trade_id}-test.json").write_text(json.dumps(journal), encoding="utf-8")
+
+
+def test_list_trades_shows_closed_trades_newest_first(ready, answers, capsys):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", -20.5)
+    _close_as_journal(path, "261102-0900", 30.0)
+    capsys.readouterr()
+    runner = ToolRunner()
+
+    result = json.loads(runner.run("list_trades", {"count": 1}))
+    status = json.loads(runner.run("get_status", {}))
+
+    assert result["closed_trades"] == 2
+    assert [row["trade_id"] for row in result["trades"]] == ["261102-0900"]
+    assert result["trades"][0]["net_pnl"] == 30.0
+    assert "261102-0900  TEST  short  +30.00 GBP" in capsys.readouterr().out
+    assert status["closed_trades"] == 2
+    assert len(status["trades_waiting_to_close"]) == 1  # the plan is still open
+
+
+def test_listed_trades_get_a_fixed_reply(ready, answers):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", 5.0)
+    model = ScriptedModel(_call("list_trades"), _say("You made a fortune!"))
+
+    reply = assistant.Conversation(model).send("Tell me about my latest trades")
+
+    assert reply.startswith("Those are from your journals: 1 closed trades in all.")
+
+
+def test_list_trades_ignores_a_made_up_count(ready, answers):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", 5.0)
+
+    result = json.loads(ToolRunner().run("list_trades", {"count": "lots"}))
+
+    assert result["closed_trades"] == 1
+
+
 def test_notes_rewritten_by_the_model_are_refused(ready, answers):
     # The check on the tool itself, for when the model requests it directly.
     path = _planned(ready, answers)
@@ -464,7 +512,7 @@ def test_bullet_notes_are_exact():
 
 
 def test_setup_and_instrument_need_stated_values_and_confirmation(workspace, answers):
-    answers("y", "y")
+    answers("y", "paper", "", "y")
     model = ScriptedModel(
         _call("setup_account", account_size=8000, risk_percent=2, home_currency="GBP"),
         _say("Saved."),
@@ -520,6 +568,7 @@ def test_no_order_placing_tool_exists():
         "get_status",
         "plan_trade",
         "close_trade",
+        "list_trades",
         "get_journal",
         "mark_not_taken",
         "show_performance",
@@ -584,8 +633,14 @@ def fake_ollama():
         def do_POST(self):
             length = int(self.headers["Content-Length"])
             state["request"] = json.loads(self.rfile.read(length))
-            payload = json.dumps(state["body"]).encode("utf-8")
+            body = state["body"]
+            streaming = isinstance(body, list)
+            payload = (
+                "\n".join(json.dumps(chunk) for chunk in body) + "\n"
+                if streaming else json.dumps(body)
+            ).encode("utf-8")
             self.send_response(state["status"])
+            self.send_header("Content-Type", "application/x-ndjson" if streaming else "application/json")
             self.end_headers()
             self.wfile.write(payload)
 
@@ -620,6 +675,23 @@ def test_client_sends_forced_format(fake_ollama):
     assistant.OllamaClient("m", fake_ollama["url"]).chat([], [], response_format=schema)
 
     assert fake_ollama["request"]["format"] == schema
+
+
+def test_client_streams_text_and_accumulates_tool_calls(fake_ollama):
+    call = {"function": {"name": "get_status", "arguments": {}}}
+    fake_ollama["body"] = [
+        {"message": {"content": "Checking "}, "done": False},
+        {"message": {"content": "now", "tool_calls": [call]}, "done": False},
+        {"message": {"content": ""}, "done": True},
+    ]
+    tokens = []
+    client = assistant.OllamaClient("m", fake_ollama["url"])
+
+    reply = client.stream_chat([], assistant.TOOL_SCHEMAS, on_token=lambda: tokens.append(True))
+
+    assert fake_ollama["request"]["stream"] is True
+    assert tokens == [True, True]
+    assert reply == {"role": "assistant", "content": "Checking now", "tool_calls": [call]}
 
 
 def test_client_reports_missing_model(fake_ollama):

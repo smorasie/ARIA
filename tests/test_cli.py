@@ -53,7 +53,7 @@ def answers(monkeypatch):
 
 def _ready():
     assert cli.main(["setup", "--account-size", "10000", "--risk-percent", "1",
-                     "--currency", "GBP"]) == 0  # fmt: skip
+                     "--currency", "GBP", "--kind", "paper"]) == 0  # fmt: skip
     assert cli.main(INSTRUMENT) == 0
 
 
@@ -61,6 +61,37 @@ def _only_journal(directory):
     files = list(directory.glob("*.json"))
     assert len(files) == 1
     return files[0], json.loads(files[0].read_text(encoding="utf-8"))
+
+
+def test_delete_can_select_a_plan_when_multiple_journals_are_open(workspace, answers):
+    _ready()
+    assert cli.main(PLAN) == 0
+    path, journal = _only_journal(workspace)
+    other_id = "250101-1000"
+    other_path = workspace / f"{other_id}-test.json"
+    other_path.write_text(json.dumps({**journal, "trade_id": other_id}))
+
+    answers(other_id, "yes")
+    assert cli.main(["delete"]) == 0
+    assert not other_path.exists()
+    assert path.exists()
+
+
+@pytest.mark.parametrize("status", ["closed", "not_taken"])
+def test_delete_rechecks_status_after_confirmation(workspace, monkeypatch, capsys, status):
+    _ready()
+    assert cli.main(PLAN) == 0
+    path, journal = _only_journal(workspace)
+
+    def change_status_and_confirm(_prompt):
+        journal["execution"]["status"] = status
+        path.write_text(json.dumps(journal))
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", change_status_and_confirm)
+    assert cli.main(["delete", journal["trade_id"]]) == 1
+    assert json.loads(path.read_text()) == journal
+    assert "Only open plans can be deleted." in capsys.readouterr().err
 
 
 def test_plan_prints_size_and_creates_journal(workspace, answers, capsys):
@@ -102,7 +133,7 @@ def test_plan_asks_for_missing_values_and_notes(workspace, answers):
 
 def test_matching_currency_does_not_ask_for_a_rate(workspace, answers, capsys):
     assert cli.main(["setup", "--account-size", "10000", "--risk-percent", "1",
-                     "--currency", "EUR"]) == 0  # fmt: skip
+                     "--currency", "EUR", "--kind", "paper"]) == 0  # fmt: skip
     assert cli.main(INSTRUMENT) == 0
     args = ["plan", "TEST", "--entry", "20000", "--stop", "20020", "--target", "19950",
             "--strategy", "Breakdown"]  # fmt: skip
@@ -145,7 +176,7 @@ def test_plan_without_account_explains_the_problem(workspace, answers, capsys):
 
 def test_plan_with_unknown_instrument_explains_the_problem(workspace, answers, capsys):
     assert cli.main(["setup", "--account-size", "10000", "--risk-percent", "1",
-                     "--currency", "GBP"]) == 0  # fmt: skip
+                     "--currency", "GBP", "--kind", "paper"]) == 0  # fmt: skip
 
     assert cli.main(PLAN) == 1
 
@@ -289,7 +320,7 @@ def test_cancelling_a_close_leaves_the_journal_unchanged(workspace, answers, cap
 
 def test_setup_updates_only_what_is_supplied_and_confirms(workspace, answers, capsys):
     assert cli.main(["setup", "--account-size", "10000", "--risk-percent", "1",
-                     "--currency", "GBP"]) == 0  # fmt: skip
+                     "--currency", "GBP", "--kind", "paper"]) == 0  # fmt: skip
 
     assert cli.main(["setup", "--account-size", "12000"]) == 0
 

@@ -1,8 +1,10 @@
 """SQLite initialization and migration helpers for ARIA's local database."""
 
 import re
+import shutil
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from aria.paths import DATA_DIR
@@ -144,6 +146,34 @@ def _initialize_schema(conn: sqlite3.Connection) -> int:
     return version
 
 
+def _back_up_before_migration() -> Path | None:
+    """Copy the database, journals and chats before the first change to their format."""
+    path = Path(DB_PATH).expanduser()
+    if not path.exists():
+        return None
+    source = sqlite3.connect(path)
+    try:
+        version = _schema_version(source)
+        latest = max([BASE_SCHEMA_VERSION, *_migration_files()])
+        if not 0 < version < latest:
+            return None
+        stamp = datetime.now(timezone.utc).strftime("%y%m%d-%H%M%S-%f")
+        folder = path.parent / "backups" / f"{stamp}-before-v{latest}"
+        (folder / "chats").mkdir(parents=True)
+        copy = sqlite3.connect(folder / path.name)
+        try:
+            source.backup(copy)
+        finally:
+            copy.close()
+    finally:
+        source.close()
+    for subfolder in ("", "chats"):
+        for file in (path.parent / subfolder).glob("*.json"):
+            if file.is_file():
+                shutil.copy2(file, folder / subfolder / file.name)
+    return folder
+
+
 def _row_count(conn: sqlite3.Connection, table: str) -> int:
     if table not in _user_tables(conn):
         return 0
@@ -160,6 +190,7 @@ def initialize_database(mode: str) -> None:
     if mode not in {"demo", "personal"}:
         raise ValueError("mode must be 'demo' or 'personal'.")
 
+    _back_up_before_migration()
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         tables_before = _user_tables(conn)

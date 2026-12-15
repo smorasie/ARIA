@@ -43,21 +43,43 @@ Then, from this folder, type:
 aria
 ```
 
-The first time, a window asks for your name, account currency, account size and risk per
-trade, and ARIA remembers them. You won't be asked again. If your account size hasn't been
-updated for a week, ARIA asks for the current figure.
+The first time, a window asks for your name and your first account: paper or live,
+currency, balance, risk per trade and margin cap. ARIA remembers them. If an account's
+balance hasn't been updated for a week, ARIA asks for the current figure.
 
 After updating to a version with new requirements, run the install command from the
 development setup again.
 
+## Accounts
+
+You can have several accounts. Each is paper or live and has its own balance, risk and
+margin cap. Every journal belongs to one account, and so does every chat.
+
+- **At startup,** the loading screen reads your journals and lists any file it can't read.
+  For journals without an account it asks whose they are, one question per group. A label
+  such as `live-us` is only ever a suggestion. "Not now" leaves them out of every
+  account's results until you answer.
+- **In a chat,** plans, closes, balance updates, trade lists and results use that chat's
+  account. The model can't choose or change it. `F3` changes it, adds or edits an account,
+  and reopens the questions about unassigned journals. Changing a chat's account makes
+  ARIA forget that chat's earlier messages, though you still see them.
+- **Saving to a live account** needs a `y`. Pressing Enter means no.
+- **Paper and live results** are never added together.
+
+Before its first upgrade to accounts, ARIA copies the database, journals and chats to
+`data/user/backups/`. It also keeps a copy of each journal before recording its account.
+Older versions of ARIA can't open the upgraded database. To go back, close ARIA and copy
+the contents of the `before-v5` backup folder back into `data/user/`.
+
 ## The app
 
-Your account, results and open plans are on the left, the chat is in the middle, and the
-logo and your chats are on the right.
+The header shows Ollama status and UTC time. On wide terminals, your trading overview
+is on the left, the conversation is in the middle, and your chats are on the right.
+On compact terminals, `Ctrl+B` cycles through the conversation, chats and trading overview.
 
 Keep a separate chat for each subject, such as DAX, USDGBP or Revision. ARIA uses the name
-as the subject, and each chat only remembers its own messages. Your account, journals and
-results are shared by all of them. Closing a chat keeps it: select it under "Closed" to
+as the subject, and each chat only remembers its own messages. Chats on the same account
+share its journals and results. Closing a chat keeps it: select it under "Closed" to
 open it again. Chats are saved in `data/user/chats/`.
 
 | Key | Action |
@@ -66,13 +88,15 @@ open it again. Chats are saved in `data/user/chats/`.
 | `Ctrl+N` | New chat |
 | `Ctrl+W` | Close the chat |
 | `F2` | Rename the chat |
+| `F3` | Accounts: switch, add, edit, review unassigned journals |
 | `Ctrl+Up` / `Ctrl+Down` | Previous / next chat |
-| `Ctrl+B` | Hide the left panel, or swap panels on a narrow terminal |
+| `Ctrl+B` | Toggle the overview on wide terminals, swap side panels on narrower terminals, or cycle views on compact terminals |
 | `Esc` | Cancel ARIA's question |
 | `Ctrl+Q` | Quit |
 
-The mouse works too. The colours are in `src/aria/tui/theme.py` and the logo is in
-`src/aria/tui/logo.py`. For a simple text chat, use `aria chat --plain`.
+The mouse works too. The theme is in `src/aria/tui/theme.py`, and the animated
+braille mascot above the chat list is in `src/aria/tui/braille_mascot.py`.
+For a simple text chat, use `aria chat --plain`.
 
 ## Staying in this folder
 
@@ -93,6 +117,7 @@ Closed it. Got in at 20004 at 09:10, out at 19960 at 09:40, 5 contracts.
 - Waited for confirmation
 - Took profit early
 I decided not to take it, the spread was too wide
+Delete journal 261201-0930
 What's my expectancy?
 Look at last month. Which strategy worked best, and when?
 My account is 10500 now
@@ -102,12 +127,16 @@ The model only talks. Python does all the calculations, refuses figures you did 
 state, and asks you to confirm before anything is saved. **A trade isn't saved until you
 see a `Journal created` or `Trade closed` line.**
 
+To permanently delete an open journal, copy its trade ID from **Open Plans**
+and type `delete journal <trade ID>` in chat. ARIA shows the plan and asks
+you to confirm. Only open plans can be deleted.
+
 Use another model with `aria chat --model NAME` or the `ARIA_MODEL` environment
 variable.
 
 ## Currencies
 
-Your home currency is set on the first run, and journals and earnings are in that
+Each account has a home currency, and its journals and earnings are in that
 currency. Margin is entered in your home currency too. ARIA never looks up exchange
 rates: if a rate is missing or more than 12 hours old, it asks you for the current one.
 
@@ -116,17 +145,25 @@ rates: if a rate is missing or more than 12 hours old, it asks you for the curre
 Everything can also be done with commands, without Ollama.
 
 ```bash
-.venv/bin/aria setup --account-size 10000 --risk-percent 1 --home-currency GBP
+.venv/bin/aria setup --kind paper --account-size 10000 --risk-percent 1 --home-currency GBP
+.venv/bin/aria account add
+.venv/bin/aria account list
+.venv/bin/aria account assign
 .venv/bin/aria instrument add TEST --name "Example Future" --quote-currency EUR \
     --multiplier 1 --tick-size 1 --margin 500 --commission 2 --slippage-ticks 2
 .venv/bin/aria rate EUR 0.8
 .venv/bin/aria plan TEST --entry 20000 --stop 20020 --target 19950
 .venv/bin/aria close
 .venv/bin/aria skip
+.venv/bin/aria delete 261201-0930
 .venv/bin/aria stats --last-month
 ```
 
-`aria plan` creates `data/user/YYMMDD-HHMM-{instrument}.json`, using UTC time. Add
+With several accounts, add `--account NAME`, such as `--account live-us`. `aria stats`
+without it reports each account separately.
+
+`aria plan` creates `data/user/YYMMDD-HHMM-{instrument}.json`, using UTC time. A second
+plan in the same minute gets an ID ending `.2`. Add
 `--no-journal` to only calculate, or `--notes` to also enter your analysis.
 `aria close` asks for the prices, times, P&L and your final thoughts. `aria skip` marks a
 plan you decided not to take, so it stays out of your results.
@@ -166,6 +203,8 @@ aria/
 │       ├── tui/                # the terminal app: layout, pop-ups, colours and logo
 │       ├── sql/                # schema, migrations and demo data
 │       ├── account_repository.py
+│       ├── account_scope.py    # which account a message is about
+│       ├── account_setup.py    # account questions without the app
 │       ├── analysis.py         # performance statistics
 │       ├── assistant.py        # chat through Ollama
 │       ├── chats.py            # saved chats
@@ -174,6 +213,7 @@ aria/
 │       ├── exchange_rates.py
 │       ├── instrument_repository.py
 │       ├── journal.py          # journal files
+│       ├── journal_scan.py     # finds journals without an account
 │       ├── logging_config.py
 │       ├── main.py
 │       ├── paths.py            # keeps ARIA's data inside this folder
