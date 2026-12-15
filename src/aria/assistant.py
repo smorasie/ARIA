@@ -252,10 +252,30 @@ _DELETE_JOURNAL_COMMAND = re.compile(
     rf"(?:\s+({journals.TRADE_ID}))?(?:\s+please)?[.!?]?",
     re.IGNORECASE,
 )
+_DONE = r"(?:saved|updated|recorded|logged|remembered|stored)"
+_OWN_DETAILS = (
+    r"(?:account|balance|risk|margin|trade|journal|plan|name|currency|rate|rule|note|notes"
+    r"|size|details|profile|settings?|instrument|change|changes|everything|that|this|it)"
+)
+# The words of a claim that something was saved. Only saying what is saved, as in
+# "you have one instrument saved", is not a claim.
 _SAVE_CLAIM_PATTERN = re.compile(
-    r"\b(?:saved|updated|recorded|logged|remembered|i'?ve (?:set|changed|noted)"
-    r"|i have (?:set|changed|noted)|your new (?:account|balance|risk|size|home|name)"
-    r"|your (?:account|balance|risk|home|name)\b[^.!?\n]*\bis now)\b",
+    r"\bi(?:'?ve| have)?(?: now| just| successfully| also)*"
+    rf" (?:{_DONE}|set|changed|noted|adjusted)\b"
+    r"|^\W*(?:(?:all|done|ok|okay|got it|great|perfect|sure|successfully|now|and)[,!:]? )*"
+    rf"{_DONE}\b(?!:| (?:instruments?|exchange|rates?|rules?|trades?|results|figures|data)\b)"
+    rf"|\b{_OWN_DETAILS}(?: [\w·.-]+){{0,3}}?(?:'s| is| are| was| were| has been| have been)"
+    rf"(?: now| all| successfully| been)* {_DONE}\b"
+    r"|\b(?:has|have) (?:now |successfully )?been (?:now |successfully )?(?:saved|updated|stored)\b"
+    rf"|\b(?:successfully|(?:is|are) now|'s now) {_DONE}\b"
+    rf"|\b{_DONE} (?:successfully\b|for you\b|it\b|that for\b|your (?:account|balance|risk|trade)\b)"
+    r"|\byour new (?:account|balance|risk|size|home|name)\b"
+    r"|\byour (?:account|balance|risk|home|name)\b[^!?\n]*?\bis now\b",
+    re.IGNORECASE,
+)
+_NOT_A_CLAIM = re.compile(
+    r"\b(?:no|not|never|nothing|none|if|once|unless|whether|until|will be)\b|n't\b"
+    r"|^\W*(?:would|should|shall|do|did|does|can|could|is|are|was|has|have|which|what)\b",
     re.IGNORECASE,
 )
 CHOOSE_ACCOUNT = (
@@ -309,6 +329,17 @@ def _tool_saved_something(result_text: str) -> bool:
     except ValueError:
         return False
     return isinstance(result, dict) and any(result.get(key) for key in _SAVED_RESULT_KEYS)
+
+
+def claims_a_save(reply: str) -> bool:
+    """Whether a reply says it saved something, rather than saying what is saved."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", reply.replace("’", "'")):
+        for match in _SAVE_CLAIM_PATTERN.finditer(sentence):
+            before = sentence[: match.start()]
+            start = max(before.rfind(","), before.rfind(";"), before.lower().rfind(" but ")) + 1
+            if not _NOT_A_CLAIM.search(sentence[start : match.end()].lstrip()):
+                return True
+    return False
 
 
 def is_not_taken_statement(text: str) -> bool:
@@ -750,7 +781,7 @@ class Conversation:
                         reply = f"{reply}\n\n{NO_RULE_NOTE}"
                     elif _CHANGE_CLAIM_PATTERN.search(reply):
                         reply = f"{reply}\n\n{NOT_CHANGED_NOTE}"
-                    elif _SAVE_CLAIM_PATTERN.search(reply):
+                    elif claims_a_save(reply):
                         reply = f"{reply}\n\n{NOT_SAVED_NOTE}"
                 return reply
             self.messages.append(

@@ -137,6 +137,48 @@ def test_false_claim_of_saving_is_corrected_by_python(ready, claim):
     assert accounts.retrieve_active_account()["account_size"] == 10_000
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # The real reply that was wrongly corrected.
+        "Your account is LIVE · TWR. You have one instrument saved: Micro-DAX Futures (FDX). "
+        "No exchange rates have been set, and there are no trades waiting to be closed.",
+        "Saved instruments: FDX.",
+        "The exit reason was not recorded.",
+        "No exchange rates have been saved.",
+        "Nothing has been saved.",
+        "You have 6 closed trades recorded.",
+        "Your balance was last updated today.",
+        "Would you like it saved?",
+        "Is that saved anywhere?",
+    ],
+)
+def test_saying_what_is_saved_is_not_a_claim_of_saving(ready, statement):
+    reply = assistant.Conversation(ScriptedModel(_say(statement))).send("what have I got?")
+
+    assert reply == statement
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Got it, saved.",
+        "Don't worry, it's saved.",
+        "No problem, I’ve updated that.",
+        "I saved your trade.",
+        "Your trade has been recorded.",
+        "FDX has been saved.",
+        "Your risk is now 2%.",
+        "The balance is updated. Anything else?",
+        "**Saved!**",
+        "Successfully logged.",
+        "I have changed your margin cap.",
+    ],
+)
+def test_claims_of_saving_are_still_caught(claim):
+    assert assistant.claims_a_save(claim)
+
+
 def test_true_claim_of_saving_gets_no_correction(ready, answers):
     answers("y")
     model = ScriptedModel(
