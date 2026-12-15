@@ -242,7 +242,9 @@ def erase_accounts(keys: list[str] | None) -> None:
         conn.execute("BEGIN IMMEDIATE")
         if keys is None:
             conn.execute("DELETE FROM account_profiles")
+            conn.execute("DELETE FROM trading_rules")
         for key in keys or []:
+            conn.execute("DELETE FROM trading_rules WHERE scope = ?", (key,))
             conn.execute("DELETE FROM account_profiles WHERE account_key = ?", (key,))
         conn.commit()
         conn.execute("VACUUM")  # also clears older copies left behind by earlier updates

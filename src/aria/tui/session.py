@@ -1,5 +1,6 @@
 """One open chat: its saved file, its conversation and any question waiting for an answer."""
 
+import re
 import threading
 from collections.abc import Callable
 
@@ -24,6 +25,12 @@ class Question:
     @property
     def no_by_default(self) -> bool:
         return self.label.endswith("[y/N]")
+
+    @property
+    def default(self) -> str | None:
+        """What Enter chooses, for a question such as "Number [2]"."""
+        found = re.search(r"\[([^\]/]+)\]$", self.label)
+        return found[1] if found else None
 
     def answer(self, text: str | None) -> None:
         """Give the answer; ``None`` cancels."""

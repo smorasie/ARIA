@@ -19,6 +19,7 @@ from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
 from aria import prompts
+from aria import rule_book, rule_checks, rules
 from aria.paths import PROJECT_ROOT
 from aria.position_calculator import position_calculator
 
@@ -374,15 +375,30 @@ class ToolRunner:
             "warning": data["warning"],
             "journal": None,
         }
-        if what_if is True or data["contracts"] < 1:
+        if data["contracts"] < 1:
             return result
-        if not prompts.confirm_for_account(
-            f"Create the journal for this plan in {accounts.display_name(account)}?", account
-        ):
+        saving = what_if is not True
+        said = self._user_text[-1] if self._user_text else ""
+        if saving:
+            strategy = rule_book.plan_strategy(account, said, strategy)
+        elif strategy and rules.plain(strategy) not in rules.plain(said):
+            strategy = None  # a what-if is only judged on a strategy the user named
+        answers, asks = rule_book.check_plan(account, data, strategy, saving=saving)
+        if not saving:
+            return result
+        if asks:
+            agreed = rule_book.confirm_break(asks, account)
+        else:
+            agreed = prompts.confirm_for_account(
+                f"Create the journal for this plan in {accounts.display_name(account)}?", account
+            )
+        if not agreed:
             result["declined"] = "The user chose not to create a journal."
             return result
         self._required_account()  # it may have been archived while the question waited
-        path = journals.create_journal(data, strategy=strategy, account=account)
+        path = journals.create_journal(
+            data, strategy=strategy, account=account, rule_answers=answers
+        )
         console.show(f"Journal created: {_shown_path(path)}")
         self._plan_numbers.clear()
         result["journal"] = path.name
@@ -441,6 +457,7 @@ class ToolRunner:
         rate = None
         if realised_pnl is None:
             rate = prompts.resolve_rate(journal["instrument"]["quote_currency"], currency)
+        rule_answers = rule_book.ask_at_close(account, journal)
         if not prompts.confirm_for_account(
             f"Save this to the journal for {accounts.display_name(account)}?", account
         ):
@@ -457,6 +474,7 @@ class ToolRunner:
             trader_notes=cleaned_notes,
             quote_to_account_rate=rate,
             realised_pnl=realised_pnl,
+            rule_answers=rule_answers,
         )
         self._plan_numbers.clear()
         outcome = closed["result"]
@@ -465,6 +483,7 @@ class ToolRunner:
             f"Trade closed: {outcome['outcome']} | net {outcome['net_pnl']:.2f} "
             f"{currency} ({source})"
         )
+        rule_book.show_after_close(account, closed)
         prompts.offer_balance_update(account["account_key"], closed)
         return {"shown_to_user": True, "trade_id": trade_id, "outcome": outcome["outcome"]}
 
@@ -530,6 +549,11 @@ class ToolRunner:
                     "r_multiple": trade.r_multiple,
                 }
             )
+        broken: dict[str, set[int]] = {}
+        if rows and (found := rules.list_rules(account, active=True)):
+            for item in rule_checks.check_history(found, data.records)[1]:
+                if item.state == rule_checks.BROKEN:
+                    broken.setdefault(item.trade.trade_id, set()).add(item.rule.rule_id)
         if rows:
             lines = [
                 f"{accounts.display_name(account)}: "
@@ -537,9 +561,11 @@ class ToolRunner:
             ]
             for row in rows:
                 r = "" if row["r_multiple"] is None else f"  {row['r_multiple']:+.2f}R"
+                numbers = sorted(broken.get(row["trade_id"], ()))
+                flags = "  ✗ rule " + ", ".join(f"#{n}" for n in numbers) if numbers else ""
                 lines.append(
                     f"  {row['trade_id']}  {row['symbol']}  {row['direction'] or '?':5}  "
-                    f"{row['net_pnl']:+.2f} {row['currency']}{r}"
+                    f"{row['net_pnl']:+.2f} {row['currency']}{r}{flags}"
                 )
             console.show("\n" + "\n".join(lines) + "\n")
         result = {"shown_to_user": True, "closed_trades": len(data.trades), "trades": rows}

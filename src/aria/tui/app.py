@@ -16,7 +16,7 @@ from textual.widgets.option_list import Option
 
 from aria import account_admin
 from aria import account_repository as accounts
-from aria import chats, journal_scan, prompts
+from aria import chats, journal_scan, prompts, rules
 from aria.assistant import ACCOUNT_COMMANDS, Activity, OllamaClient, selected_model
 from aria.tui import panels
 from aria.tui.dialogs import (
@@ -120,6 +120,7 @@ class AriaApp(App):
         Binding("ctrl+w", "close_chat", "Close chat", priority=True),
         Binding("f2", "rename_chat", "Rename", priority=True),
         Binding("f3", "accounts", "Account", priority=True),
+        Binding("f4", "rules", "Rules", priority=True),
         Binding("ctrl+up", "switch_chat(-1)", "Previous", priority=True, show=False),
         Binding("ctrl+down", "switch_chat(1)", "Next chat", priority=True, show=False),
     ]
@@ -158,6 +159,7 @@ class AriaApp(App):
             with VerticalScroll(id="left"):
                 yield Static(id="accounts")
                 yield Static(id="account")
+                yield Static(id="rules")
                 yield Static(id="performance")
                 yield Static(id="plans")
             with Vertical(id="centre"):
@@ -339,6 +341,55 @@ class AriaApp(App):
 
     def action_accounts(self) -> None:
         self.run_worker(self._accounts_menu(), group="accounts")
+
+    def action_rules(self) -> None:
+        self.run_worker(self._rules_menu(), group="accounts")
+
+    async def _rules_menu(self) -> None:
+        """Pick what to do. The questions and answers then appear in the chat."""
+        session = self.sessions.get(self.active_id or "")
+        if session is None:
+            self.notify("Open a chat first: rules are shown in it.")
+            return
+        if session.busy:
+            self.notify("ARIA is still working in this chat. Finish or cancel that first.")
+            return
+        if self._is_archived(session):
+            self.notify("This chat's account is archived, so it is read-only. Restore it with F3.")
+            return
+        try:
+            account = self._account_for(session) or await self._pick_account(session)
+            if account is None:
+                return
+            found = rules.list_rules(account)
+            options = [("show my rules", "Show rules and what broke them"), ("add a rule", "+ Add a rule")]
+            if found:
+                options += [("change", "Change a rule"), ("delete", "Delete a rule")]
+            if any(rule.enabled for rule in found):
+                options.append(("pause", "Pause a rule"))
+            if not all(rule.enabled for rule in found):
+                options.append(("resume", "Resume a rule"))
+            intro = f"Rules for {accounts.display_name(account)}."
+            message = await self.push_screen_wait(
+                ChoiceDialog(" Rules ", intro, options, "show my rules")
+            )
+            if message in ("change", "delete", "pause", "resume"):
+                listed = [
+                    (str(rule.rule_id), f"#{rule.rule_id} {rule.text}")
+                    for rule in found
+                    if not (message == "pause" and not rule.enabled)
+                    and not (message == "resume" and rule.enabled)
+                ]
+                intro = f"Which rule do you want to {message}?"
+                number = await self.push_screen_wait(ChoiceDialog(" Rules ", intro, listed))
+                message = f"{message} rule {number}" if number else None
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            self.notify(str(error), severity="error", markup=False)
+            return
+        # It must still be this chat and account, as both can change while a menu is open.
+        same_account = session.chat.account_id == account["account_key"]
+        if message and not session.busy and same_account:
+            self._send(session, message)
 
     async def _account_command(self, command: str) -> None:
         """Run a command the user typed on its own. It never reaches the model."""
@@ -528,7 +579,7 @@ class AriaApp(App):
         except (ValueError, LookupError, RuntimeError, OSError) as error:
             self.notify(str(error), severity="error", markup=False)
             return
-        panel_ids = ("accounts", "account", "performance", "plans")
+        panel_ids = ("accounts", "account", "performance", "plans", "rules")
         for panel_id, text in zip(panel_ids, texts):
             self._main(f"#{panel_id}", Static).update(text)
         self._main("#account-badge", Static).update(panels.badge(account))
@@ -607,6 +658,8 @@ class AriaApp(App):
                 hint = "Enter for yes, n for no, Esc to cancel"
             elif pending.no_by_default:
                 hint = "Enter for no, y for yes, Esc to cancel"
+            elif pending.default:
+                hint = f"Enter for {pending.default}, or type another · Esc to cancel"
             else:
                 hint = "Enter to answer · Esc to cancel"
             question.update(Text.assemble((pending.label, "bold"), ("\n" + hint, DIM)))
@@ -783,7 +836,7 @@ class AriaApp(App):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if len(self.screen_stack) > 1 and action != "quit":
             return False
-        if action == "accounts":
+        if action in ("accounts", "rules"):
             return not self.starting
         if action == "cancel_question":
             session = self.sessions.get(self.active_id or "")
@@ -808,6 +861,8 @@ class AriaApp(App):
             return
         elif self.starting:
             return
+        elif text.lower() == "/rules":
+            self.action_rules()
         elif text.lower() in ACCOUNT_COMMANDS:
             self.run_worker(self._account_command(text.lower()), group="accounts")
         elif self._is_archived(session):
@@ -828,7 +883,7 @@ class AriaApp(App):
 
     def _answer(self, session: ChatSession, text: str) -> None:
         question, session.question = session.question, None
-        default = "no" if question.no_by_default else "(no answer)"
+        default = "no" if question.no_by_default else question.default or "(no answer)"
         shown = text or ("yes" if question.yes_by_default else default)
         separator = "\n" if question.many_lines else " "
         self._log(session.chat.chat_id).add("question", f"{question.label}{separator}{shown}")

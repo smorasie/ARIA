@@ -15,6 +15,7 @@ from pathlib import Path
 from aria import account_repository as accounts
 from aria import chats
 from aria import journal as journals
+from aria import rules
 
 RESET_ALL_PHRASE = "reset all"
 
@@ -88,6 +89,7 @@ class ResetPlan:
     chat_titles: tuple[str, ...]
     backup_files: tuple[FileMark, ...]
     untouched: tuple[str, ...]
+    rule_ids: tuple[int, ...]
 
     @property
     def phrase(self) -> str:
@@ -157,6 +159,7 @@ def plan_reset(keys: list[str] | None) -> ResetPlan:
     return ResetPlan(
         tuple(selected), everything, tuple(owned), tuple(chat_files), tuple(titles),
         tuple(saved), tuple(sorted(other)),
+        tuple(rule.rule_id for rule in rules.list_rules() if everything or rule.scope in by_key),
     )
 
 
@@ -167,6 +170,8 @@ def preview(plan: ResetPlan, keep_journals: bool, delete_chats: bool, delete_bac
         who = f"EVERYTHING ({who})"
     lines = [f"Reset {who}. This can't be undone."]
     lines.append(f"Accounts erased: {len(plan.selected)}")
+    if plan.rule_ids:
+        lines.append(f"Rules erased: {len(plan.rule_ids)}")
     lines.append(
         f"Journals {'moved to archive' if keep_journals else 'DELETED'}: {len(plan.journals)}"
     )

@@ -25,7 +25,7 @@ deterministic Python code rather than by an AI model.
 
 Phase 4 — Conversation and terminal experience. See [docs/PHASES.md](docs/PHASES.md) for the full roadmap.
 
-ARIA can size futures positions, keep the journal and report your performance, in
+ARIA can size futures positions, keep the journal, check your trading rules and report your performance, in
 plain English or with commands. Second opinions from outside AI tools are not built yet.
 
 ## Getting started
@@ -90,7 +90,57 @@ can't do any of them.
   needs the account's name typed. Kept journals move to `data/user/archive/`. Backups hold
   every account, so they are kept or deleted together. Resetting everything also takes
   journals without an account, and asks you to set up again. Other folders in
-  `data/user/` are never touched.
+  `data/user/` are never touched. Resetting an account also erases the rules that were
+  only for it. Resetting everything erases every rule.
+
+## Trading rules
+
+You create rules in English, from a menu (`F4`, or `/rules`) or with `aria rules`.
+
+```text
+add a rule: max 3 trades a day for all accounts
+keep me to my risk limit
+show my rules
+change rule 2 to risk no more than 1% per trade
+pause rule 2
+resume rule 2
+delete rule 2
+```
+
+| Rule | Say |
+|---|---|
+| Trades per day or week | max 3 trades a day |
+| Losses per day, or in a row | stop after 2 losses in a row |
+| Break after a loss | wait 15 minutes after a loss |
+| Loss per day or week | max daily loss 2% |
+| Risk per trade | stay within my risk limit |
+| Loss on one trade | no loss bigger than my risk limit |
+| Margin | stay within my margin cap |
+| Contracts | max 5 contracts |
+| Size against the plan | stick to planned size |
+| Stop | always use a stop |
+| Reward to risk | minimum 2R |
+| Strategies | only use strategies Pullback, Breakthrough |
+| Instruments | only trade instruments MES, FDX |
+| Hours (UTC) and days | only trade between 14:30 and 16:30, no trading on Fridays |
+| Time in a trade | hold no longer than 30 minutes |
+| Anything else | your own words: ARIA asks you yes or no |
+
+End a rule with "on MES" or a strategy ARIA knows, such as "for Scalping", to limit it.
+A rule covers one account, every live account, every paper account or all of them.
+Before saving, ARIA shows what it understood and how many past trades it would flag.
+
+- **Planning:** ARIA warns, or asks first with Enter meaning no, as you chose for that rule.
+  Today's other open plans count as trades. A what-if only warns.
+- **Closing:** the trade is always saved, then ARIA says what it broke.
+- **Past trades:** the report and the Rules panel flag breaks, and trade lists mark them.
+  An asterisk means it happened before you set the rule. History is judged by today's rules.
+
+Percentages and "my risk limit" use the balance and limit saved in each trade's journal.
+Risk includes a fill further from the stop than planned. Weeks start on Monday, and days
+and times are UTC. If a journal lacks what a rule needs, ARIA says it can't check instead
+of guessing. Strategy names must match your list, ignoring case and punctuation. Rules
+only see what you record, and ARIA can't stop a trade at your broker.
 
 ## The app
 
@@ -110,6 +160,7 @@ open it again. Chats are saved in `data/user/chats/`.
 | `Ctrl+W` | Close the chat |
 | `F2` | Rename the chat |
 | `F3` | Accounts: switch, add, edit, review, archive, restore, reset |
+| `F4` | Rules: see breaks, add, change, pause, delete |
 | `Ctrl+Up` / `Ctrl+Down` | Previous / next chat |
 | `Ctrl+B` | Toggle the overview on wide terminals, swap side panels on narrower terminals, or cycle views on compact terminals |
 | `Esc` | Cancel ARIA's question |
@@ -181,6 +232,10 @@ Everything can also be done with commands, without Ollama.
 .venv/bin/aria skip
 .venv/bin/aria delete 261201-0930
 .venv/bin/aria stats --last-month
+.venv/bin/aria rules
+.venv/bin/aria rules add max 3 trades a day --account live-us
+.venv/bin/aria rules change 1 max 4 trades a day
+.venv/bin/aria rules pause 1              # or resume, delete
 ```
 
 With several accounts, add `--account NAME`, such as `--account live-us`. `aria stats`
@@ -244,6 +299,10 @@ aria/
 │       ├── paths.py            # keeps ARIA's data inside this folder
 │       ├── position_calculator.py
 │       ├── prompts.py          # questions asked in the terminal
+│       ├── rule_book.py        # rule questions, warnings and reports
+│       ├── rule_checks.py      # checks trades against rules
+│       ├── rule_text.py        # reads rules written in English
+│       ├── rules.py            # the kinds of rule and how they are saved
 │       └── tools.py            # actions the chat model can request
 ├── tests/
 ├── .env.example

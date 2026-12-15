@@ -10,6 +10,7 @@ from aria import analysis
 from aria import exchange_rates as rates
 from aria import journal as journals
 from aria import prompts
+from aria import rule_checks, rules
 from aria.tui.theme import BADGE_TEXT, DIM, GREEN, PAPER, RED, YELLOW
 
 LABEL_WIDTH = 12
@@ -173,7 +174,44 @@ def plans_panel(account: dict | None) -> Text:
     return text
 
 
-def side_panels(current: str | None = None) -> tuple[Text, Text, Text, Text]:
+def rules_panel(data: analysis.JournalData, account: dict | None) -> Text:
+    text = _heading("RULES")
+    if account is None:
+        text.append("\nNo account chosen.", style=DIM)
+        return text
+    found = rules.list_rules(account)
+    if not found:
+        text.append("\nNone set. F4 to add.", style=DIM)
+        return text
+    active = [rule for rule in found if rule.enabled]
+    paused = len(found) - len(active)
+    _row(text, "On", f"{len(active)}" + (f" ({paused} paused)" if paused else ""))
+    if not active:
+        return text
+    trades, findings = rule_checks.check_history(active, data.records)
+    today = datetime.now(timezone.utc).date()
+    broken = {item.trade for item in findings if item.state == rule_checks.BROKEN}
+    today_broken = sum(trade.day == today for trade in broken)
+    style = f"bold {RED}" if broken else GREEN
+    _row(text, "Broken", f"{len(broken)} of {len(trades)} trades", style)
+    _row(text, "Today", f"{today_broken} broken", f"bold {RED}" if today_broken else "")
+    if broken:
+        _row(text, "Latest", max(broken, key=lambda trade: trade.order).trade_id, RED)
+    caps = [
+        rule.params["limit"] for rule in active
+        if rule.metric == "trades_day"
+        and not rule.params.get("only_symbol") and not rule.params.get("only_strategy")
+    ]
+    if caps:
+        cap, done = min(caps), sum(trade.day == today for trade in trades)
+        _row(text, "Trades", f"{done} of {cap} today", YELLOW if done >= cap else "")
+    if any(item.state == rule_checks.UNKNOWN for item in findings):
+        text.append("\nSome trades can't be checked.", style=DIM)
+    text.append("\nF4 for details", style=DIM)
+    return text
+
+
+def side_panels(current: str | None = None) -> tuple[Text, Text, Text, Text, Text]:
     """Return the left side's panels, for the account of the chat on screen."""
     found = accounts.list_accounts()
     account = next((item for item in found if item["account_key"] == current), None)
@@ -184,6 +222,7 @@ def side_panels(current: str | None = None) -> tuple[Text, Text, Text, Text]:
         account_panel(account),
         performance_panel(own, account),
         plans_panel(account),
+        rules_panel(own, account),
     )
 
 
@@ -206,8 +245,13 @@ def message_text(kind: str, body: str) -> Text:
             text.append(line.removeprefix("### "), style=f"bold {RED}")
             continue
         line = line.removeprefix(" | ")
+        if line.lstrip().startswith("✗"):
+            text.append(line, style=RED)
+            continue
         offset = len(text)
         text.append(line)
+        if (flag := line.find("✗")) >= 0:
+            text.stylize(RED, offset + flag, offset + len(line))
         for match in _SIGNED_MONEY.finditer(line):
             style = GREEN if match.group(1) == "+" else RED
             text.stylize(style, offset + match.start(), offset + match.end())
