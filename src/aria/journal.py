@@ -321,6 +321,14 @@ def journal_path(trade_id: str) -> Path:
     return matches[0]
 
 
+def id_in_name(file_name: str) -> str | None:
+    """Return the trade ID a journal's file name starts with, if it is a journal's name."""
+    if not _FILE_NAME_PATTERN.fullmatch(file_name):
+        return None
+    found = re.match(rf"({TRADE_ID})-", file_name)
+    return found[1] if found else None
+
+
 def load_journal(trade_id: str) -> dict:
     return read_journal(journal_path(trade_id))
 

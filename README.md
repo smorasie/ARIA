@@ -92,6 +92,9 @@ can't do any of them.
   journals without an account, and asks you to set up again. Other folders in
   `data/user/` are never touched. Resetting an account also erases the rules that were
   only for it. Resetting everything erases every rule.
+- **Bring back journals** that a reset kept with `/restore`, `F3` or
+  `aria account restore-journals`. Then ARIA asks whose they are. A journal is never
+  replaced: one already back, or changed since, stays in the archive.
 
 ## Trading rules
 
@@ -223,6 +226,7 @@ Everything can also be done with commands, without Ollama.
 .venv/bin/aria account assign
 .venv/bin/aria account archive live-us
 .venv/bin/aria account restore live-us
+.venv/bin/aria account restore-journals
 .venv/bin/aria account reset live-us      # or --all
 .venv/bin/aria instrument add TEST --name "Example Future" --quote-currency EUR \
     --multiplier 1 --tick-size 1 --margin 500 --commission 2 --slippage-ticks 2

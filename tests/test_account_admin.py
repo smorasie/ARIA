@@ -592,3 +592,122 @@ def test_resetting_everything_leads_back_to_first_setup(world):
 
     drive(script)
     assert accounts.known_keys() == set()
+
+
+# Bringing back what a reset kept
+
+
+def test_journals_kept_by_a_reset_come_back(world):
+    original, loose = world["twr_file"].read_bytes(), world["loose_file"].read_bytes()
+    erase(world, [key(world)])
+    [kept] = account_admin.returnable_journals()
+
+    result = account_admin.bring_back([kept.ref])
+
+    assert (result.moved, result.left) == (1, ())
+    assert world["twr_file"].read_bytes() == original
+    assert world["loose_file"].read_bytes() == loose
+    assert not account_admin.kept_journals()
+    [group] = result.to_assign  # the older loose journal isn't asked about again
+    assert [item.path for item in group.items] == [world["twr_file"]]
+    assert (group.kind, group.label) == ("live", "TWR")
+
+
+def test_journals_that_had_no_account_are_not_asked_about(world):
+    erase(world, None)
+
+    result = account_admin.bring_back([kept.ref for kept in account_admin.kept_journals()])
+
+    assert result.moved == 3 and world["loose_file"].exists()
+    assert sorted(group.title for group in result.to_assign) == [
+        "brought back from live-twr", "brought back from paper-main",
+    ]
+
+
+def test_a_journal_copied_back_by_hand_is_not_offered_again(world):
+    original = world["twr_file"].read_bytes()
+    erase(world, [key(world)])
+    copy = json.loads(original)
+    copy["metadata"]["account_id"] = key(world, "main")
+    world["twr_file"].write_text(json.dumps(copy))
+
+    [kept] = account_admin.kept_journals()
+
+    assert (kept.ready, kept.already_back, kept.other_versions) == ((), 1, 0)
+    assert not account_admin.returnable_journals()
+
+
+def test_a_different_journal_with_that_id_is_never_replaced(world):
+    original = world["twr_file"].read_bytes()
+    erase(world, [key(world)])
+    changed = json.loads(original)
+    changed["plan"]["strategy"] = "edited since"
+    world["twr_file"].write_text(json.dumps(changed))
+    before = files(world["folder"])
+
+    [kept] = account_admin.kept_journals()
+    result = account_admin.bring_back([kept.ref])
+
+    assert kept.other_versions == 1 and result.moved == 0
+    assert files(world["folder"]) == before
+
+
+def test_the_same_trade_kept_twice_comes_back_once(world):
+    erase(world, [key(world)])
+    [kept] = account_admin.kept_journals()
+    older = world["folder"] / "archive" / "250101-000000-000000" / "live-twr"
+    older.mkdir(parents=True)
+    (older / world["twr_file"].name).write_bytes(kept.ready[0].read_bytes())
+
+    result = account_admin.bring_back([item.ref for item in account_admin.kept_journals()])
+
+    assert (result.moved, len(result.left)) == (1, 1)
+    assert (older / world["twr_file"].name).exists()
+
+
+def test_bring_back_ignores_a_folder_it_was_not_given(world):
+    erase(world, [key(world)])
+    before = files(world["folder"])
+
+    assert account_admin.bring_back(["../../elsewhere"]).moved == 0
+    assert files(world["folder"]) == before
+
+
+def test_restore_journals_command_assigns_only_those(world, answers):
+    erase(world, [key(world)])
+    answers("1", "y", "1")  # the folder, yes, then give them to Main
+
+    assert cli.main(["account", "restore-journals"]) == 0
+    assert journals.account_id_of(journals.read_journal(world["twr_file"])) == key(world, "main")
+    assert journals.account_id_of(journals.read_journal(world["loose_file"])) is None
+
+
+@pytest.mark.parametrize("answer", ["", "n"])
+def test_restore_journals_command_needs_a_yes(world, answers, answer):
+    erase(world, [key(world)])
+    answers("1", answer)
+
+    assert cli.main(["account", "restore-journals"]) == 0
+    assert not world["twr_file"].exists()
+
+
+def test_chat_cannot_bring_journals_back():
+    assert account_scope.is_admin_request("bring back my journals")
+    assert not account_scope.is_admin_request("show my journals")
+
+
+def test_restore_in_the_app_brings_journals_back(world):
+    async def script(app, pilot, until, screen):
+        erase(world, [key(world)])
+        [kept] = account_admin.returnable_journals()
+        await typed_command(app, pilot, "/restore")
+        await screen(SelectDialog, "Restore")
+        await select(app, pilot, kept.ref)
+        await screen(ChoiceDialog, "Whose")
+        await choose(app, pilot, key(world, "main"))
+        await until(
+            lambda: journals.account_id_of(journals.read_journal(world["twr_file"])) == key(world, "main")
+        )
+        assert journals.account_id_of(journals.read_journal(world["loose_file"])) is None
+
+    drive(script)
