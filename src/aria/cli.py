@@ -11,7 +11,7 @@ from aria import assistant
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
-from aria import journal_scan, prompts
+from aria import journal_scan, prompts, rule_book, rule_text, rules
 from aria.local import database
 from aria.paths import require_project_folder
 from aria.position_calculator import position_calculator
@@ -282,6 +282,8 @@ def _plan(args) -> int:
     print(f"\n### {accounts.display_name(account)}\n{summary}\n")
 
     if args.no_journal:
+        if data["contracts"] >= 1:
+            rule_book.check_plan(account, data, args.strategy, saving=False)
         print("No journal created (--no-journal).")
         return 0
     if data["contracts"] < 1:
@@ -307,7 +309,13 @@ def _plan(args) -> int:
         ):
             analysis[key] = prompts.ask_bullets(label)
 
-    if not _confirm_live("Create this journal in", account):
+    answers, asks = rule_book.check_plan(account, data, strategy, saving=True)
+    if asks:
+        if not rule_book.confirm_break(asks, account):
+            print("No journal created.")
+            return 0
+        accounts.validate_account(account["account_key"])  # still not archived or erased
+    elif not _confirm_live("Create this journal in", account):
         return 0
     path = journals.create_journal(
         data,
@@ -316,6 +324,7 @@ def _plan(args) -> int:
         account=account,
         market_context=market_context,
         analysis=analysis,
+        rule_answers=answers,
     )
     print(f"Journal created: {path}")
     return 0
@@ -381,6 +390,7 @@ def _close(args) -> int:
         )
     notes = prompts.ask_bullets("Final thoughts")
     followed_plan = prompts.ask_yes_no("Did you follow the plan?")
+    rule_answers = rule_book.ask_at_close(account, journal)
     if not _confirm_live("Save this closed trade to", account):
         return 0
 
@@ -395,6 +405,7 @@ def _close(args) -> int:
         followed_plan=followed_plan,
         quote_to_account_rate=rate,
         realised_pnl=pnl,
+        rule_answers=rule_answers,
     )
     result = closed_journal["result"]
     source = "from your platform" if pnl is not None else "calculated, estimate"
@@ -403,6 +414,7 @@ def _close(args) -> int:
         f"net {result['net_pnl']:.2f} {currency} ({source})"
     )
     print(f"Journal updated: {journals.journal_path(trade_id)}")
+    rule_book.show_after_close(account, closed_journal)
     prompts.offer_balance_update(account["account_key"], closed_journal)
     return 0
 
@@ -422,6 +434,63 @@ def _delete(args) -> int:
     key = accounts.find_account(args.account)["account_key"] if args.account else None
     trade_id = prompts.confirm_journal_deletion(args.trade_id, key)
     print(f"Journal {trade_id} deleted." if trade_id else "Deletion cancelled.")
+    return 0
+
+
+def _rules(args) -> int:
+    """Report each account's rules, every break included."""
+    found = [accounts.find_account(args.account)] if args.account else accounts.list_accounts()
+    if not found:
+        raise accounts.AccountNotFoundError("No account exists.")
+    for position, account in enumerate(found):
+        text = rule_book.report(account, listed=None).replace("### ", "")
+        print(("\n" if position else "") + text)
+    return 0
+
+
+def _rule_account(args, rule: rules.Rule | None = None) -> dict:
+    """Return the account to work from: the one named, or the first one the rule covers."""
+    if args.account:
+        return accounts.find_account(args.account)
+    found = accounts.list_accounts()
+    if not found:
+        raise accounts.AccountNotFoundError("No account exists.")
+    if rule:
+        for account in found:
+            if rule.covers(account):
+                return account
+        raise ValueError("That rule's account is archived. Restore it to change the rule.")
+    if len(found) == 1:
+        return found[0]
+    names = [accounts.display_name(account) for account in found]
+    return found[prompts.choose("Which account are you setting it from?", names)]
+
+
+def _rule_add(args) -> int:
+    words = " ".join(args.words)
+    found = accounts.list_accounts()
+    scope = rule_text.take_scope(words)[1]
+    shared = scope in ("all", *accounts.KINDS) and len({a["account_currency"] for a in found}) == 1
+    # "For all accounts" already says who it covers, so there's nothing to choose.
+    account = found[0] if shared and not args.account else _rule_account(args)
+    print(rule_book.add_rule(account, words))
+    return 0
+
+
+def _rule_change(args) -> int:
+    account = _rule_account(args, rules.get_rule(args.number))
+    print(rule_book.change_rule(account, args.number, " ".join(args.words)))
+    return 0
+
+
+def _rule_switch(args) -> int:
+    account = _rule_account(args, rules.get_rule(args.number))
+    action = {
+        "pause": rule_book.pause_rule,
+        "resume": rule_book.resume_rule,
+        "delete": rule_book.delete_rule,
+    }[args.action]
+    print(action(account, args.number))
     return 0
 
 
@@ -549,6 +618,30 @@ def build_parser() -> argparse.ArgumentParser:
         "--currency", "--home-currency", dest="currency", help="your home currency"
     )
     setup.set_defaults(handler=_setup)
+
+    rule = commands.add_parser(
+        "rules", parents=[scoped], help="show, add or change your trading rules"
+    )
+    rule.set_defaults(handler=_rules)
+    rule_commands = rule.add_subparsers(dest="action")
+    # SUPPRESS keeps an --account given before the subcommand.
+    rule_scoped = argparse.ArgumentParser(add_help=False)
+    rule_scoped.add_argument(
+        "--account", default=argparse.SUPPRESS, help="the account, such as live-us"
+    )
+    adding = rule_commands.add_parser("add", parents=[rule_scoped], help="add a rule")
+    adding.add_argument("words", nargs="*", help="the rule in English, or nothing for a menu")
+    adding.set_defaults(handler=_rule_add)
+    changing = rule_commands.add_parser("change", parents=[rule_scoped], help="change a rule")
+    changing.add_argument("number", type=int)
+    changing.add_argument("words", nargs="*", help="the new rule in English")
+    changing.set_defaults(handler=_rule_change)
+    for action in ("pause", "resume", "delete"):
+        switching = rule_commands.add_parser(
+            action, parents=[rule_scoped], help=f"{action} a rule"
+        )
+        switching.add_argument("number", type=int)
+        switching.set_defaults(handler=_rule_switch)
 
     rate = commands.add_parser("rate", parents=[scoped], help="show or set exchange rates")
     rate.add_argument("currency", nargs="?")

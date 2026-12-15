@@ -13,7 +13,7 @@ from typing import Literal
 from aria import account_repository as accounts
 from aria import account_scope, console
 from aria import journal as journals
-from aria import prompts
+from aria import prompts, rule_book, rule_text
 from aria.tools import TOOL_SCHEMAS, ToolRunner
 
 # Only ever the Ollama service on this machine, so conversations stay local.
@@ -47,6 +47,7 @@ details. get_status only lists plans that are still waiting to be closed.
 - For general conversation, just reply normally. Do not use a tool.
 - Each chat works on one account, named below. You cannot change it or act on another \
 account. Never guess whether an account is paper or live: it is stated below.
+- The app saves and checks trading rules itself, and you can't. If asked, say to type "add a rule" or "show my rules".
 
 Using tools:
 - Read the whole message carefully. If it already contains the details a tool needs, \
@@ -270,6 +271,22 @@ _CHANGE_CLAIM_PATTERN = re.compile(
     r"(?:reset|removed|deleted|erased|archived|restored|cleared|wiped)\b",
     re.IGNORECASE,
 )
+_RULE_CLAIM_PATTERN = re.compile(
+    r"\bi(?:'ll| will) (?:warn|alert|remind|stop|limit|restrict) you\b"
+    r"|\bi(?:'ll| will) (?:keep (?:track|an eye|watch|you (?:to|at|under|within))|monitor|watch"
+    r"|make sure you|keep (?:that|this) in mind|be (?:as )?strict)\b"
+    r"|\brule (?:is|has been|was) (?:now )?(?:added|set|created|saved|active|in place)\b"
+    r"|\bi(?:'ve| have) (?:added|created|set(?: up)?) (?:a |the |that |your |this )?(?:new )?rule\b",
+    re.IGNORECASE,
+)
+NO_RULE_NOTE = (
+    "(Please note: no rule was saved just now. To make one, type something like "
+    '"add a rule: max 3 trades a day".)'
+)
+UNKNOWN_ACTION = (
+    "I can't do that from chat, so nothing was done. For trading rules, type "
+    '"add a rule" or "show my rules".'
+)
 NOT_CHANGED_NOTE = (
     "(Please note: nothing was changed just now. I can't reset, remove or erase anything "
     "by saying so.)"
@@ -282,6 +299,7 @@ ADMIN_REPLY = (
     "aria account archive, restore or reset."
 )
 UNKNOWN_COMMAND = "I don't know that command, so nothing was changed."
+_UNKNOWN_CALL = re.compile(r'(?:```(?:json)?\s*)?\{\s*"name"\s*:.*\}(?:\s*```)?', re.DOTALL)
 _SAVED_RESULT_KEYS = ("saved", "journal", "outcome", "not_taken")
 
 
@@ -643,6 +661,20 @@ class Conversation:
             )
         return None
 
+    def _about_rules(self, text: str, account: dict) -> str:
+        """Rules are read, saved and checked by Python, so the model can't claim one."""
+        # "for all live accounts" says who a rule covers. It isn't another account's name.
+        words, _ = rule_text.take_scope(text)
+        if other := account_scope.other_account_named(words, account, accounts.list_accounts()):
+            return (
+                f"This chat is {accounts.display_name(account)}, and that sounds like "
+                f"{other}, so I haven't done anything. Use that account's chat for its rules."
+            )
+        try:
+            return rule_book.answer(account, text)
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            return f"I couldn't do that: {error}"
+
     def send(self, text: str) -> str:
         """Send the user's message, run any requested tools and return ARIA's reply."""
         unchosen = False
@@ -653,6 +685,12 @@ class Conversation:
         # saved details may have changed
         self.messages[0]["content"] = _system_prompt(self.topic, account)
         self.messages.append({"role": "user", "content": text})
+        if rule_book.is_rule_message(text) and not (
+            is_decision_question(text) and "rule" not in text.lower()
+        ):
+            if account is None:
+                return self._reply(CHOOSE_ACCOUNT)
+            return self._reply(self._about_rules(text, account))
         if _SLASH_COMMAND.fullmatch(text.strip()):
             known = text.strip().lower().split()[0] in ACCOUNT_COMMANDS
             return self._reply(ADMIN_REPLY if known else UNKNOWN_COMMAND)  # never left to the model to pretend
@@ -703,10 +741,14 @@ class Conversation:
             calls = extract_tool_calls(message)
             if not calls:
                 reply = (message.get("content") or "").strip()
+                if _UNKNOWN_CALL.fullmatch(reply):
+                    reply = UNKNOWN_ACTION  # a tool the model made up, shown as raw JSON
                 self.messages.append({"role": "assistant", "content": reply})
                 # A model can claim a change it never made, so check before showing it.
                 if not saved_this_turn:
-                    if _CHANGE_CLAIM_PATTERN.search(reply):
+                    if _RULE_CLAIM_PATTERN.search(reply):
+                        reply = f"{reply}\n\n{NO_RULE_NOTE}"
+                    elif _CHANGE_CLAIM_PATTERN.search(reply):
                         reply = f"{reply}\n\n{NOT_CHANGED_NOTE}"
                     elif _SAVE_CLAIM_PATTERN.search(reply):
                         reply = f"{reply}\n\n{NOT_SAVED_NOTE}"

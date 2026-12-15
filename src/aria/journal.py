@@ -102,12 +102,13 @@ def build_planned_journal(
     trade_id: str | None = None,
     market_context: dict | None = None,
     analysis: dict | None = None,
+    rule_answers: list[dict] | None = None,
 ) -> dict:
     """Build a planned journal from ``futures_entry`` output."""
     contracts = data["contracts"]
     context = market_context or {}
     notes = analysis or {}
-    return {
+    journal = {
         "trade_id": trade_id or now.strftime("%y%m%d-%H%M"),
         "metadata": {
             "date": now.strftime("%Y-%m-%d"),
@@ -201,6 +202,9 @@ def build_planned_journal(
         },
         "calculation": _calculation_section(data),
     }
+    if rule_answers:
+        journal["plan"]["rule_answers"] = list(rule_answers)
+    return journal
 
 
 def dump(journal: dict) -> str:
@@ -386,6 +390,7 @@ def close_journal(
     followed_plan: bool | None = None,
     quote_to_account_rate=None,
     realised_pnl=None,
+    rule_answers: list[dict] | None = None,
 ) -> dict:
     """Record a closed trade and return the updated journal.
 
@@ -464,6 +469,8 @@ def close_journal(
     )
     journal["review"]["followed_plan"] = followed_plan
     journal["review"]["trader_notes"] = list(trader_notes or [])
+    if rule_answers:
+        journal["review"]["rule_answers"] = list(rule_answers)
 
     _replace_file(path, journal)
     return journal

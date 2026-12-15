@@ -4,7 +4,7 @@ import calendar
 import math
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from aria import journal as journals
@@ -147,6 +147,7 @@ class JournalData:
     trades: list[Trade]
     status_days: list[tuple[str, date, str | None]]  # (status, date, account) of unclosed plans
     problems: list[str]
+    records: list[dict] = field(default_factory=list)  # every readable journal, for rules
 
     def for_account(self, account_id: str | None) -> "JournalData":
         """Return one account's records. ``None`` means those with no account."""
@@ -154,6 +155,7 @@ class JournalData:
             [trade for trade in self.trades if trade.account_id == account_id],
             [plan for plan in self.status_days if plan[2] == account_id],
             self.problems,
+            [journal for journal in self.records if journals.account_id_of(journal) == account_id],
         )
 
     def unassigned(self, known: set[str]) -> int:
@@ -165,10 +167,11 @@ class JournalData:
 
 def load_journal_data() -> JournalData:
     """Read every journal, recording any that can't be used rather than guessing."""
-    trades, status_days, problems = [], [], []
+    trades, status_days, problems, records = [], [], [], []
     for path in journals.journal_paths():
         try:
             journal = journals.read_journal(path)
+            records.append(journal)
             status = journal["execution"]["status"]
             if status == journals.STATUS_CLOSED:
                 trades.append(_trade_from_journal(journal))
@@ -177,7 +180,7 @@ def load_journal_data() -> JournalData:
                 status_days.append((status, day, journals.account_id_of(journal)))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             problems.append(f"{path.name}: {error}")
-    return JournalData(trades, status_days, problems)
+    return JournalData(trades, status_days, problems, records)
 
 
 @dataclass(frozen=True)

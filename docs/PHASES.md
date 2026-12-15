@@ -2,14 +2,15 @@
 
 - **Finished:** Phase 0 — Foundation
 - **Current:** Phase 4 — Conversation and terminal experience
-- **Next task:** 1.8 Forex in the terminal and journal
+- **Next task:** 3.8 Dashboard for each account
+- **On hold:** 1.8 Forex in the terminal and journal
 
 ## Open questions
 
 - **Commission:** how fees should be handled is still to be decided. For now each
   instrument keeps its saved value.
 
-Status key: ✅ done · 👉 next · ⬜ not started
+Status key: ✅ done · 👉 next · ⬜ not started · ⏸ on hold
 
 ## How ARIA is used
 
@@ -69,7 +70,7 @@ The core is done. The remaining tasks can wait until they are needed.
 | ✅ | 1.5 Exchange rates entered by the user, asked for again after 12 hours: `aria rate` |
 | ✅ | 1.6 Margin saved in the home currency |
 | ✅ | 1.7 First-run setup, remembered details and a weekly account size reminder |
-| 👉 | 1.8 Forex in the terminal and journal, asking for each currency's rate to the home currency, with earnings in the home currency |
+| ⏸ | 1.8 Forex in the terminal and journal, asking for each currency's rate to the home currency, with earnings in the home currency |
 | ✅ | 1.9 Several paper and live accounts, with journals and chats assigned to one |
 | ⬜ | 1.10 Balance history: deposits, withdrawals and resets |
 | ✅ | 1.11 Archive, restore and reset accounts |
@@ -101,6 +102,9 @@ in `data/user/` are the journal; the database holds the account and instruments.
 | ✅ | 3.4 Answer these questions in the chat |
 | ✅ | 3.5 Clear handling of trades with no planned stop, which have no R value |
 | ✅ | 3.6 Warnings when a sample is too small to draw a conclusion from |
+| ✅ | 3.7 Trading rules: warnings when planning and closing, and breaks found in past trades |
+| 👉 | 3.8 Dashboard for each account: a graph of gains and a simple summary |
+| ⬜ | 3.9 Insights across accounts: best account, strategy and simple patterns |
 
 ## Phase 4 — Conversation and terminal experience
 
