@@ -180,7 +180,7 @@ def _happened_before(trade: Facts, set_at: str) -> bool:
     return trade.day is not None and trade.day < set_moment.date()
 
 
-def _matches(rule: Rule, trade: Facts) -> bool:
+def applies(rule: Rule, trade: Facts) -> bool:
     symbol, strategy = rule.params.get("only_symbol"), rule.params.get("only_strategy")
     return (not symbol or plain(symbol) == plain(trade.symbol)) and (
         not strategy or plain(strategy) == plain(trade.strategy)
@@ -439,7 +439,7 @@ def evaluate(rule: Rule, trades: list[Facts], planning: Facts | None = None) -> 
     """Return what one rule says about one account's trades: breaks and what it can't check."""
     if rule.metric not in METRICS:
         return []
-    trades = [trade for trade in trades if _matches(rule, trade)]
+    trades = [trade for trade in trades if applies(rule, trade)]
     match rule.metric:
         case "trades_day" | "trades_week":
             raw = _trade_count(rule, trades)
@@ -454,7 +454,7 @@ def evaluate(rule: Rule, trades: list[Facts], planning: Facts | None = None) -> 
             raw = [
                 (trade, *result)
                 for trade in checked
-                if _matches(rule, trade) and (result := _one_trade(rule, trade))
+                if applies(rule, trade) and (result := _one_trade(rule, trade))
             ]
     return [
         Finding(rule, trade, state, detail, _happened_before(trade, rule.set_at))
@@ -491,13 +491,13 @@ def check_plan(found: list[Rule], records: list[dict], plan: dict, now: datetime
         if rule.metric not in METRICS or not METRICS[rule.metric].before_trade:
             continue
         trades = earlier
-        if rule.metric in ("trades_day", "trades_week") and _matches(rule, candidate):
+        if rule.metric in ("trades_day", "trades_week") and applies(rule, candidate):
             # The new plan is always the latest, whatever times the saved trades have.
             weekly = rule.metric == "trades_week"
             period = _monday if weekly else (lambda day: day)
             count = 1 + sum(
                 1 for trade in earlier
-                if trade.day and _matches(rule, trade) and period(trade.day) == period(now.date())
+                if trade.day and applies(rule, trade) and period(trade.day) == period(now.date())
             )
             if count > rule.params["limit"]:
                 word = "week" if weekly else "day"

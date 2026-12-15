@@ -68,6 +68,18 @@ def plain(text) -> str:
     return " ".join(re.sub(r"[\W_]+", " ", str(text or "").casefold()).split())
 
 
+_NOT_A_FILTER = {
+    "", "all", "any", "every", "everything", "none", "no", "n", "skip", "all of them",
+    "all instruments", "any instrument", "every instrument",
+    "all strategies", "any strategy", "every strategy",
+}
+
+
+def means_all(text) -> bool:
+    """Whether an answer to "only for one instrument?" means there is no filter."""
+    return plain(text) in _NOT_A_FILTER
+
+
 def _text(value, name: str) -> str:
     cleaned = " ".join(value.split()) if isinstance(value, str) else ""
     if not cleaned or not cleaned.isprintable() or len(cleaned) > MAX_TEXT:
@@ -134,7 +146,7 @@ def clean_params(metric: str, params: dict) -> dict:
     elif kind == "text":
         clean["text"] = _text(params.get("text"), "The rule")
     for only in ("only_symbol", "only_strategy"):
-        if params.get(only):
+        if not means_all(params.get(only)):
             value = _text(params[only], "The filter")
             if not plain(value):
                 raise ValueError("The filter needs letters or digits.")
@@ -253,8 +265,13 @@ def _now() -> str:
 
 
 def _from_row(row) -> Rule:
+    params = json.loads(row["params"])
+    for only in ("only_symbol", "only_strategy"):
+        # An "all" typed at that question was once saved as the name of an instrument.
+        if only in params and means_all(params[only]):
+            del params[only]
     return Rule(
-        row["id"], row["scope"], row["metric"], json.loads(row["params"]),
+        row["id"], row["scope"], row["metric"], params,
         row["action"], bool(row["enabled"]), row["created_at"], row["set_at"],
     )
 

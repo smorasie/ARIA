@@ -775,3 +775,98 @@ def test_f4_opens_rules_in_the_chat(book):
             assert isinstance(app.focused, Composer)
 
     asyncio.run(scenario())
+
+
+# Found when the user first tried rules
+
+
+def lost(account, count):
+    for number in range(count):
+        at = MONDAY + timedelta(minutes=20 * number)
+        saved = planned(account, at=at)
+        journals.close_journal(
+            saved["trade_id"], actual_entry=20_000, exit_price=20_020, quantity=1,
+            opened_at=at, closed_at=at + timedelta(minutes=5), realised_pnl=-20,
+        )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["at most 3 loses per day", "Loses per day: max 3 per day", "Loses per dat: max 3 per day",
+     "Losing trades per day: 3", "losses per day max 3", "3 losses a day max",
+     "max 3 losses/day", "no more than 3 loosing trades per day",
+     "at most 3 losses per day on all instruments"],
+)
+def test_losses_per_day_as_people_type_it(text):
+    draft = rule_text.parse(text, SYMBOLS, STRATEGIES)
+    assert (draft.metric, draft.params) == ("losses_day", {"limit": 3})
+
+
+@pytest.mark.parametrize(
+    ("text", "metric"),
+    [("Trades per day: max 3 trades a day", "trades_day"), ("trades per week: 10", "trades_week"),
+     ("losses per day: max 2%", "loss_day"), ("risk per trade: max 1%", "risk")],
+)
+def test_the_menus_own_layout_is_understood(text, metric):
+    assert rule_text.parse(text, SYMBOLS, STRATEGIES).metric == metric
+
+
+def test_a_slip_in_spelling_still_adds_the_rule(book):
+    chat(book["paper"], "add new rule - at most 3 loses per day", "", "", "y")
+    assert [(r.metric, r.params) for r in rules.list_rules()] == [("losses_day", {"limit": 3})]
+
+
+def test_all_is_not_the_name_of_an_instrument(book):
+    number = str(list(rules.METRICS).index("trades_day") + 1)
+    chat(book["paper"], "add a rule", number, "4", "all", "any", "", "", "y")
+    assert rules.list_rules()[0].params == {"limit": 4}
+
+
+def test_an_unknown_instrument_is_asked_again(book):
+    number = str(list(rules.METRICS).index("trades_day") + 1)
+    _, screen = chat(book["paper"], "add a rule", number, "4", "TSET", "test", "", "", "", "y")
+    assert "I don't know" in screen.text and "TEST" in screen.text
+    assert rules.list_rules()[0].params == {"limit": 4, "only_symbol": "TEST"}
+
+
+def test_an_all_saved_as_an_instrument_covers_every_instrument(book):
+    with database.get_conn() as conn:
+        conn.execute(
+            """INSERT INTO trading_rules (scope, metric, params, action, created_at, set_at)
+               VALUES ('all', 'custom', ?, 'warn', ?, ?)""",
+            (json.dumps({"only_symbol": "ALL", "text": "Loses per dat: max 3 per day"}), LATER, LATER),
+        )
+    lost(book["paper"], 1)
+    report = rule_book.report(book["paper"])
+    assert "on ALL" not in report and "no breaks found" not in report
+    assert "can't check 1" in report and "1 couldn't be fully checked" in report
+    assert "change rule 1 to stop after 3 losses a day" in report
+
+
+def test_a_rule_typed_at_the_menu(book):
+    chat(book["paper"], "add a rule", "max 4 trades a day", "", "", "y")
+    assert rules.list_rules()[0].params == {"limit": 4}
+
+
+def test_own_words_that_can_be_counted_are_offered_as_a_check(book):
+    number = str(len(rules.METRICS))
+    _, screen = chat(
+        book["paper"], "add a rule", number, "Loses per dat: max 3 per day", "", "", "", "", "", "y"
+    )
+    assert "I can check that myself" in screen.text
+    assert rules.list_rules()[0].metric == "losses_day"
+
+
+def test_a_rule_typed_at_the_change_menu(book):
+    lost(book["paper"], 4)
+    rules.save_rule("custom", {"text": "Loses per dat: max 3 per day"}, "all", "warn")
+    chat(book["paper"], "change rule 1", "Loses per day: max 3 per day", "y")
+    changed = rules.get_rule(1)
+    assert (changed.metric, changed.scope) == ("losses_day", "all")
+    assert "broken 1" in rule_book.report(book["paper"])
+
+
+def test_a_filter_matching_nothing_is_said(book):
+    lost(book["paper"], 1)
+    rules.save_rule("stop", {"only_symbol": "MES"}, "all", "warn")
+    assert "no trades it applies to" in rule_book.report(book["paper"])
