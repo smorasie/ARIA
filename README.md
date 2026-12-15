@@ -57,8 +57,9 @@ margin cap. Every journal belongs to one account, and so does every chat.
 
 **Earned or lost** is the balance now minus the start balance, which you set for each
 account with `F3`, in chat ("my start balance is 5000") or with
-`aria setup --start-balance`. Closing a trade doesn't change the balance, so update it
-afterwards. A deposit or withdrawal needs the start balance adjusting too. "All trades" in
+`aria setup --start-balance`. When you close a trade, ARIA shows the balance before and
+after and asks before changing it. Enter means no for a live account, and also when you
+set the balance after that trade closed, as it may already include it. A deposit or withdrawal needs the start balance adjusting too. "All trades" in
 the results panel is the total of the journals, which can cover an earlier balance period.
 
 - **At startup,** the loading screen reads your journals and lists any file it can't read.

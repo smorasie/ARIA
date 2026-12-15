@@ -5,6 +5,7 @@ from an AI model.
 """
 
 import math
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from aria import account_repository as accounts
@@ -98,13 +99,76 @@ def confirm(label: str, *, default: bool = True) -> bool:
         console.show("Please answer y or n.")
 
 
-def balance_hint(account: dict) -> str:
-    """Closing a trade doesn't move the balance, so say how to keep it right."""
-    return (
-        f"The {accounts.display_name(account)} balance is still "
-        f"{account['account_size']:,.2f} {account['account_currency']}. To keep earned/lost "
-        'right, update it: "my account is ... now", or F3 and Edit.'
+def _may_already_count(account: dict, closed_at: str | None) -> bool:
+    """Whether the user stated the balance after this trade had closed.
+
+    Balances updated here don't count as stated, so recording several trades late still works.
+    """
+    try:
+        closed = datetime.fromisoformat(str(closed_at))
+        stated = datetime.fromisoformat(str(account["last_confirmed_at"]))
+    except ValueError:
+        return False
+    closed, stated = (
+        moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+        for moment in (closed, stated)
     )
+    return stated > closed
+
+
+def offer_balance_update(account_key: str, closed: dict) -> None:
+    """After a close is saved, ask before adding its result to the balance.
+
+    The close is already saved, so nothing here may make it look as if it wasn't.
+    """
+    try:
+        net = closed["result"]["net_pnl"]
+        currency = closed["instrument"]["account_currency"]
+        while True:
+            account = accounts.validate_account(account_key)
+            name = accounts.display_name(account)
+            before = account["account_size"]
+            after = round(before + net, 2)
+            if currency != account["account_currency"]:
+                console.show(
+                    f"{name} balance not changed: the result is in {currency} and the "
+                    f"account is in {account['account_currency']}."
+                )
+                return
+            if not net:
+                return
+            if after <= 0:
+                console.show(
+                    f"{name} balance not changed: {before:,.2f} {net:+,.2f} would leave "
+                    f"{after:,.2f}. Enter the real balance with F3 and Edit."
+                )
+                return
+            default = account["kind"] != "live"
+            if _may_already_count(account, closed["execution"].get("closed_at")):
+                console.show(
+                    "You set this balance after the trade closed, so it may already "
+                    "include this result."
+                )
+                default = False
+            question = (
+                f"Update {name} balance {before:,.2f} → {after:,.2f} {currency} ({net:+,.2f})?"
+            )
+            if not confirm(question, default=default):
+                console.show(f"{name} balance left at {before:,.2f} {currency}.")
+                return
+            try:
+                accounts.update_account(
+                    account_key=account_key, account_size=after, expected_size=before
+                )
+            except accounts.BalanceChangedError as error:
+                console.show(f"{error} Here it is again.")
+                continue
+            console.show(f"{name} balance is now {after:,.2f} {currency}.")
+            return
+    except (EOFError, KeyboardInterrupt):
+        console.show("The trade is saved. The balance was not changed.")
+    except (ValueError, LookupError, RuntimeError, OSError, sqlite3.Error) as error:
+        console.show(f"The trade is saved, but the balance was not changed: {error}")
 
 
 def confirm_for_account(label: str, account: dict | None) -> bool:
