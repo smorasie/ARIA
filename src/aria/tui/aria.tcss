@@ -157,7 +157,7 @@ LoadingScreen { align: center middle; }
 .-tiny #loading #braille-mascot { display: none; }
 
 /* Pop-up windows */
-Dialog, ChoiceDialog { align: center middle; background: black 70%; }
+Dialog, ChoiceDialog, SelectDialog { align: center middle; background: black 70%; }
 #choices {
     height: auto;
     max-height: 100%;

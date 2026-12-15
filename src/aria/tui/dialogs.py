@@ -2,10 +2,12 @@
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, OptionList, Static
+from textual.widgets import Button, Input, Label, OptionList, SelectionList, Static
 from textual.widgets.option_list import Option
+from textual.widgets.selection_list import Selection
 
 from aria import account_repository as accounts
 from aria import chats, prompts
@@ -141,6 +143,43 @@ class ChoiceDialog(ModalScreen):
         self.dismiss(None)
 
 
+class SelectDialog(ModalScreen):
+    """Pick one or more. Nothing starts selected. Dismissed with the chosen ids."""
+
+    AUTO_FOCUS = ""
+    BINDINGS = [Binding("enter", "done", "Continue", priority=True)]
+
+    def __init__(self, title: str, options: list[tuple[str, str]]) -> None:
+        super().__init__()
+        self.title_text = title
+        self.options = options
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="dialog") as dialog:
+            dialog.border_title = self.title_text
+            dialog.can_focus = False
+            intro = "Space selects, Enter continues, Esc cancels."
+            yield Static(intro, classes="intro", markup=False)
+            yield SelectionList(
+                *(Selection(Text(label), value) for value, label in self.options), id="choices"
+            )
+            yield Static("Select at least one.", classes="error", id="select-error")
+
+    def on_mount(self) -> None:
+        choices = self.query_one("#choices", SelectionList)
+        choices.highlighted = 0
+        choices.focus()
+
+    def action_done(self) -> None:
+        if chosen := list(self.query_one("#choices", SelectionList).selected):
+            self.dismiss(chosen)
+        else:
+            self.query_one("#select-error").add_class("-shown")
+
+    def key_escape(self) -> None:
+        self.dismiss(None)
+
+
 _SIZE_FIELD = ("size", "Balance now", "as it is today", _amount)
 _START_FIELD = ("start", "Start balance", "what it began with", _amount)
 _RISK_FIELD = ("risk", "Risk per trade, in percent", "1", prompts.parse_risk_fraction)
@@ -193,6 +232,27 @@ class SetupDialog(Dialog):
             max_margin_fraction=values["margin"],
             start_balance=values["size"],
         )
+
+
+class ConfirmResetDialog(Dialog):
+    """The preview. Dismissed with what was typed, only if it is the account's name."""
+
+    title_text = " Reset: erase for good "
+    save_label = "Erase"
+
+    def __init__(self, plan, preview: str) -> None:
+        super().__init__()
+        self.intro = preview
+
+        def typed(text: str) -> str:
+            if not plan.confirms(text):
+                raise ValueError(f"Type {plan.phrase} exactly.")
+            return text
+
+        self.fields = [("phrase", f"Type {plan.phrase} to confirm", "", typed)]
+
+    def save(self, values: dict) -> str:
+        return values["phrase"]
 
 
 class UserNameDialog(Dialog):

@@ -102,7 +102,7 @@ def classify(label: str | None) -> tuple[str, str | None, str | None]:
 def scan(known: set[str] | None = None) -> Scan:
     """Read every file in the journal folder and group those without a known account."""
     if known is None:
-        known = {account["account_key"] for account in accounts.list_accounts()}
+        known = accounts.known_keys()
     paths = journals.journal_paths()
     problems = [
         f"{path.name}: the name must look like YYMMDD-HHMM-symbol.json"

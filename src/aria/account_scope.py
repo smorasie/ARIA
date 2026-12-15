@@ -32,6 +32,17 @@ _NEW_ACCOUNT = re.compile(
 )
 
 
+_ADMIN_REQUEST = re.compile(
+    r"\b(?:remove|delete|erase|wipe|archive|unarchive|restore|reset|get rid of)"
+    r"(?: (?!journals?\b|plans?\b|trades?\b)[\w-]+){0,4} accounts?\b",
+    re.IGNORECASE,
+)
+
+
+def is_admin_request(text: str) -> bool:
+    return bool(_ADMIN_REQUEST.search(text))
+
+
 def is_accounts_question(text: str) -> bool:
     return bool(_ACCOUNTS_QUESTION.search(text))
 
@@ -73,7 +84,7 @@ def other_account_named(text: str, own: dict, found: list[dict]) -> str | None:
 def accounts_summary(current: str | None = None) -> str:
     """List every account with its own results. Paper and live are never added together."""
     found = accounts.list_accounts()
-    if not found:
+    if not found and not accounts.archived_accounts():
         return "No accounts are set up yet."
     data = analysis.load_journal_data()
     lines = ["### Accounts"]
@@ -96,7 +107,10 @@ def accounts_summary(current: str | None = None) -> str:
             )
         else:
             lines.append("  No closed trades")
-    if loose := data.unassigned({account["account_key"] for account in found}):
+    if archived := accounts.archived_accounts():
+        names = ", ".join(accounts.display_name(account) for account in archived)
+        lines.append(f"Archived, not counted: {names}")
+    if loose := data.unassigned(accounts.known_keys()):
         noun = "journal" if loose == 1 else "journals"
         lines.append(f"Unassigned: {loose} {noun}, not counted in any account")
     return "\n".join(lines)

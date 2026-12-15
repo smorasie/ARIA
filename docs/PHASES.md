@@ -6,8 +6,6 @@
 
 ## Open questions
 
-- **Reset and archive:** how erasing or archiving an account treats its journals,
-  chats and backups is still to be agreed.
 - **Commission:** how fees should be handled is still to be decided. For now each
   instrument keeps its saved value.
 
@@ -74,7 +72,8 @@ The core is done. The remaining tasks can wait until they are needed.
 | 👉 | 1.8 Forex in the terminal and journal, asking for each currency's rate to the home currency, with earnings in the home currency |
 | ✅ | 1.9 Several paper and live accounts, with journals and chats assigned to one |
 | ⬜ | 1.10 Balance history: deposits, withdrawals and resets |
-| ⬜ | 1.11 Reset and archive accounts |
+| ✅ | 1.11 Archive, restore and reset accounts |
+| ✅ | 1.12 Start balance, and what each account earned or lost since |
 
 ## Phase 2 — Trade journal
 

@@ -112,12 +112,26 @@ def confirm_for_account(label: str, account: dict | None) -> bool:
     return confirm(label, default=account is None or account["kind"] != "live")
 
 
+def _refuse_archived(journal: dict) -> None:
+    owner = journals.account_id_of(journal)
+    for account in accounts.archived_accounts():
+        if account["account_key"] == owner:
+            raise accounts.AccountArchivedError(
+                f"{accounts.display_name(account)} is archived, so its journals are read-only."
+            )
+
+
 def confirm_journal_deletion(
     trade_id: str | None, account_id: str | None = None
 ) -> str | None:
     """Identify and delete an open journal after an explicit yes."""
     if trade_id is None:
-        planned = journals.planned_journals(account_id)
+        hidden = {account["account_key"] for account in accounts.archived_accounts()}
+        planned = [
+            plan
+            for plan in journals.planned_journals(account_id)
+            if journals.account_id_of(plan) not in hidden
+        ]
         if not planned:
             raise journals.JournalNotFoundError("There are no open plans to delete.")
         if len(planned) == 1:
@@ -136,6 +150,7 @@ def confirm_journal_deletion(
     if account_id is not None:
         journals.require_account(journal, account_id)
     journals.require_deletable_journal(trade_id, journal)
+    _refuse_archived(journal)
     symbol = journal["instrument"]["symbol"]
     direction = journal["plan"]["direction"]
     owner = next(
@@ -149,6 +164,7 @@ def confirm_journal_deletion(
     question = f"Permanently delete journal {trade_id} ({symbol} {direction}){owner}?"
     if not ask_yes_no(question):
         return None
+    _refuse_archived(journal)
     journals.delete_journal(trade_id, confirmed_journal=journal)
     return trade_id
 
