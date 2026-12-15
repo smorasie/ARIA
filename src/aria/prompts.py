@@ -393,8 +393,11 @@ def first_run_setup() -> dict:
     return account
 
 
-def choose(title: str, options: list[str], *, default: int | None = None) -> int:
-    """Ask the user to pick a numbered option and return its position."""
+def choose(title: str, options: list[str], *, default: int | None = None, other=None):
+    """Ask the user to pick a numbered option and return its position.
+
+    ``other``, if given, reads an answer typed in words. It returns ``None`` if it can't.
+    """
     console.show(title)
     for position, option in enumerate(options, 1):
         console.show(f"  {position}. {option}")
@@ -403,7 +406,12 @@ def choose(title: str, options: list[str], *, default: int | None = None) -> int
         if not text and default is not None:
             return default
         if not text.isdecimal() or not 1 <= int(text) <= len(options):
-            raise ValueError(f"Choose a number from 1 to {len(options)}.")
+            wanted = f"Choose a number from 1 to {len(options)}"
+            if other:
+                if text and not text.isdecimal() and (found := other(text)) is not None:
+                    return found
+                wanted += ", or type it in words"
+            raise ValueError(f"{wanted}.")
         return int(text) - 1
 
     hint = "" if default is None else f" [{default + 1}]"

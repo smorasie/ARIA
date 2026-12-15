@@ -60,6 +60,7 @@ def report(
     trades = [trade for trade in trades if in_period(trade)]
     findings = [finding for finding in findings if in_period(finding.trade)]
     names = [account]
+    known = _known_names(data.records)
     for rule in found:
         lines.append(f"#{rule.rule_id} {rule.text}")
         if not rule.enabled:
@@ -73,10 +74,21 @@ def report(
             details.append("asks first" if rule.action == rules.ASK else "warns")
         else:
             details.append("checked at close")
-        details.append(f"broken {broken}" if broken else "no breaks found")
+        applicable = sum(rule_checks.applies(rule, trade) for trade in trades)
+        if broken:
+            details.append(f"broken {broken}")
+        elif trades and not applicable:
+            details.append("no trades it applies to")
+        elif not unknown or unknown < applicable:
+            # Never "no breaks" when none of them could be checked.
+            details.append("no breaks found")
         if unknown:
             details.append(f"can't check {unknown}")
         lines.append(f"   {' | '.join(details)}")
+        if rule.metric == "custom":
+            if draft := _checkable(rule.params["text"], known):
+                command = f"change rule {rule.rule_id} to {_in_words(draft, rule.params['text'])}"
+                lines.append(f"   I can check this myself. Say: {command}")
     if not active:
         lines.append("Every rule is paused, so nothing is checked.")
         return "\n".join(lines)
@@ -85,7 +97,11 @@ def report(
     for item in findings:
         if item.state == rule_checks.BROKEN:
             broken_by_trade.setdefault(item.trade, []).append(item)
-    lines += ["", f"{period.label}: {len(broken_by_trade)} of {len(trades)} closed trades broke a rule"]
+    headline = f"{period.label}: {len(broken_by_trade)} of {len(trades)} closed trades broke a rule"
+    unclear = {item.trade for item in findings if item.state == rule_checks.UNKNOWN}
+    if unclear := len(unclear - set(broken_by_trade)):
+        headline += f", {unclear} couldn't be fully checked"
+    lines += ["", headline]
     ordered = sorted(broken_by_trade, key=lambda trade: trade.order, reverse=True)
     shown = ordered[:listed]
     for trade in shown:
@@ -112,6 +128,25 @@ def report(
     for problem in data.problems:
         lines.append(f"Could not read {problem}")
     return "\n".join(lines)
+
+
+def _checkable(text: str, known: tuple[list[str], list[str]]) -> rule_text.Draft | None:
+    """Return the rule ARIA could check itself in words the user kept as their own."""
+    draft = rule_text.parse(text, *known)
+    if draft:
+        try:
+            rules.clean_params(draft.metric, draft.params)
+        except ValueError:
+            return None
+    return draft
+
+
+def _in_words(draft: rule_text.Draft, original: str) -> str:
+    """Return words that make that rule, without the user's typing slips where possible."""
+    metric = rules.METRICS[draft.metric]
+    if metric.limit == "count" and draft.metric != "hold" and len(draft.params) == 1:
+        return re.sub(r"\d+", str(draft.params["limit"]), metric.example, count=1)
+    return original
 
 
 def show_report(account: dict, period: analysis.Period = analysis.ALL_TIME) -> None:
@@ -195,28 +230,57 @@ def _ask_params(metric: str, account: dict, records: list[dict]) -> dict:
     return {}
 
 
-def _ask_filters(metric: str) -> dict:
+def _ask_filters(metric: str, records: list[dict]) -> dict:
+    symbols, strategies = _known_names(records)
     found = {}
-    if metric != "instrument" and (symbol := prompts.ask_optional("Only for one instrument?")):
-        found["only_symbol"] = symbol
-    if metric != "strategy" and (strategy := prompts.ask_optional("Only for one strategy?")):
-        found["only_strategy"] = strategy
+
+    def known_symbol(text: str) -> str:
+        if rules.means_all(text):
+            return ""
+        for name in symbols:
+            if rules.plain(name) == rules.plain(text):
+                return name
+        listed = ", ".join(symbols) or "none yet"
+        raise ValueError(f'I don\'t know "{text}". I know: {listed}. Press Enter for all.')
+
+    if metric != "instrument":
+        if symbol := prompts.ask_with_default("Only for one instrument?", known_symbol, "all"):
+            found["only_symbol"] = symbol
+    while metric != "strategy":
+        answer = prompts.ask_with_default("Only for one strategy?", str, "all")
+        if rules.means_all(answer):
+            break
+        if any(rules.plain(name) == rules.plain(answer) for name in strategies) or prompts.confirm(
+            f'No trade uses "{answer}" yet, so the rule won\'t apply until one does. Use it?',
+            default=False,
+        ):
+            found["only_strategy"] = answer
+            break
     return found
 
 
-def _from_menu() -> rule_text.Draft:
+def _from_menu(records: list[dict]) -> tuple[rule_text.Draft, bool]:
+    """Return the rule picked or typed at the menu, and whether it was picked."""
     keys = list(rules.METRICS)
     options = [f"{item.title}: {item.example}" for item in rules.METRICS.values()]
-    return rule_text.Draft(keys[prompts.choose("What should the rule check?", options)])
+    known = _known_names(records)
+    picked = prompts.choose(
+        "What should the rule check? Pick a number, or type the rule.",
+        options,
+        other=lambda text: rule_text.parse(text, *known),
+    )
+    if isinstance(picked, int):
+        return rule_text.Draft(keys[picked]), True
+    return picked, False
 
 
 def _draft(text: str, records: list[dict]) -> tuple[rule_text.Draft | None, bool]:
     """Return the rule, and whether it came from the menu."""
     words, scope = rule_text.take_scope(text.strip(" .:"))
     if not words:
-        draft = _from_menu()
-        draft.scope = scope
-        return draft, True
+        draft, from_menu = _from_menu(records)
+        draft.scope = draft.scope or scope
+        return draft, from_menu
     if draft := rule_text.parse(text, *_known_names(records)):
         return draft, False
     console.show(f'I can\'t check "{words}" by myself.')
@@ -231,9 +295,9 @@ def _draft(text: str, records: list[dict]) -> tuple[rule_text.Draft | None, bool
     if picked == 2:
         return None, False
     if picked == 1:
-        draft = _from_menu()
-        draft.scope = scope
-        return draft, True
+        draft, from_menu = _from_menu(records)
+        draft.scope = draft.scope or scope
+        return draft, from_menu
     return rule_text.Draft("custom", {"text": words}, scope), False
 
 
@@ -288,8 +352,11 @@ def add_rule(account: dict, text: str = "", *, replacing: rules.Rule | None = No
     except ValueError:
         filters = {key: value for key, value in params.items() if key.startswith("only_")}
         params = _ask_params(metric, account, records)
+        if metric == "custom" and (better := _offer_to_check(params["text"], records)):
+            metric, params = better.metric, dict(better.params)
+            draft.scope = draft.scope or better.scope
     if from_menu:
-        filters |= _ask_filters(metric)
+        filters |= _ask_filters(metric, records)
     params = rules.clean_params(metric, params | filters)
     if params.get("unit") == "money" and params["currency"] != account["account_currency"]:
         raise ValueError(
@@ -326,13 +393,34 @@ def add_rule(account: dict, text: str = "", *, replacing: rules.Rule | None = No
     return f"Rule #{saved.rule_id} saved: {saved.text}."
 
 
+def _offer_to_check(text: str, records: list[dict]) -> rule_text.Draft | None:
+    draft = _checkable(text, _known_names(records))
+    if draft is None:
+        return None
+    params = rules.clean_params(draft.metric, draft.params)
+    console.show(
+        f"I can check that myself: {rules.describe(draft.metric, params)}. "
+        "In your words, I could only ask you yes or no."
+    )
+    return draft if prompts.confirm("Shall I check it myself?", default=True) else None
+
+
 def change_rule(account: dict, rule_id: int, text: str = "") -> str:
     rule = rules.get_rule(rule_id, account)
     if text:
         return add_rule(account, text, replacing=rule)
     console.show(f"Rule #{rule_id}: {rule.text}, for {rules.scope_text(rule.scope)}")
-    options = ["The limit", "Which accounts", "What a break does", "All of it", "Nothing"]
-    picked = prompts.choose("What do you want to change?", options)
+    first = "The words" if rule.metric == "custom" else "The limit"
+    options = [first, "Which accounts", "What a break does", "All of it", "Nothing"]
+    records = _records(account)
+    known = _known_names(records)
+    picked = prompts.choose(
+        "What do you want to change? Pick a number, or type the new rule.",
+        options,
+        other=lambda typed: typed if rule_text.parse(typed, *known) else None,
+    )
+    if not isinstance(picked, int):
+        return add_rule(account, picked, replacing=rule)
     if picked == 4:
         return "OK, I left it as it was."
     if picked == 3:
@@ -342,7 +430,10 @@ def change_rule(account: dict, rule_id: int, text: str = "") -> str:
         if rules.METRICS[rule.metric].limit == "none":
             return "That rule has no limit. Change all of it, or delete it."
         kept = {key: value for key, value in params.items() if key.startswith("only_")}
-        params = rules.clean_params(rule.metric, _ask_params(rule.metric, account, _records(account)) | kept)
+        asked = _ask_params(rule.metric, account, records)
+        if rule.metric == "custom" and _offer_to_check(asked["text"], records):
+            return add_rule(account, asked["text"], replacing=rule)
+        params = rules.clean_params(rule.metric, asked | kept)
     elif picked == 1:
         scope = _ask_scope(account, scope)
     elif not rules.METRICS[rule.metric].before_trade:
@@ -421,12 +512,7 @@ def check_plan(
     candidate, answers = rule_checks.facts(plan), []
     if saving:
         for rule in found:
-            if rule.metric != "custom":
-                continue
-            symbol, only = rule.params.get("only_symbol"), rule.params.get("only_strategy")
-            if symbol and rules.plain(symbol) != rules.plain(candidate.symbol):
-                continue
-            if only and rules.plain(only) != rules.plain(candidate.strategy):
+            if rule.metric != "custom" or not rule_checks.applies(rule, candidate):
                 continue
             text = rule.params["text"]
             followed = prompts.ask_yes_no(f'Your rule #{rule.rule_id}: "{text}". Are you following it?')
@@ -465,12 +551,7 @@ def confirm_break(broken: list[int], account: dict) -> bool:
 def ask_at_close(account: dict, journal: dict) -> list[dict]:
     trade, answers = rule_checks.facts(journal), []
     for rule in rules.list_rules(account, active=True):
-        if rule.metric != "custom":
-            continue
-        symbol, only = rule.params.get("only_symbol"), rule.params.get("only_strategy")
-        if symbol and rules.plain(symbol) != rules.plain(trade.symbol):
-            continue
-        if only and rules.plain(only) != rules.plain(trade.strategy):
+        if rule.metric != "custom" or not rule_checks.applies(rule, trade):
             continue
         text = rule.params["text"]
         followed = prompts.ask_yes_no(f'Your rule #{rule.rule_id}: "{text}". Did you follow it?')

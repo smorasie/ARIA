@@ -45,6 +45,17 @@ _POSITIVE_OPENING = re.compile(
     r"|i want to|i'd like to|i should|i must|i will) )+",
     re.IGNORECASE,
 )
+# Slips seen in real use, such as "at most 3 loses per day".
+_SPELLING = (
+    (re.compile(r"\b(?:loses|looses|losess|lossess|losse|loosses)\b", re.IGNORECASE), "losses"),
+    (re.compile(r"\bloosing\b", re.IGNORECASE), "losing"),
+    (re.compile(r"\b(per|a|each) dat\b", re.IGNORECASE), r"\1 day"),
+    (re.compile(r" ?/ ?(day|week)\b", re.IGNORECASE), r" a \1"),
+)
+_EVERYTHING = re.compile(
+    r" (?:on|for|across) (?:all|every|any) (?:instruments?|symbols?|markets?|strateg(?:y|ies))$",
+    re.IGNORECASE,
+)
 _KEEP_TO = re.compile(r"^(?:keep|limit|restrict|cap|hold) (?:me|myself) (?:to|at) ", re.IGNORECASE)
 _NEGATIVE_OPENING = re.compile(
     r"^(?:warn me (?:if|when) i(?:'m| am)?|alert me (?:if|when) i(?:'m| am)?"
@@ -135,6 +146,19 @@ def _counted(low: str) -> Draft | None:
         ):
             if found := re.fullmatch(pattern, low):
                 return Draft(metric, {"limit": _count(found[1])})
+    labelled = (
+        ("trades_day", "trades?", _PER_DAY),
+        ("trades_week", "trades?", _PER_WEEK),
+        ("losses_day", "(?:loss|losses|losing trades?)", _PER_DAY),
+    )
+    for metric, noun, per in labelled:
+        for pattern in (
+            rf"{noun} {per}(?: is| are| of)? ?[:=-]? ?(?:{_MAX})?{_N}(?: {noun}| times)?(?: {per})?(?: max(?:imum)?)?",
+            rf"max(?:imum)? {noun} {per}(?: is| of)? ?:? ?{_N}",
+            rf"(?:{_MAX})?{_N} {noun} {per}(?: max(?:imum)?)?",
+        ):
+            if found := re.fullmatch(pattern, low):
+                return Draft(metric, {"limit": _count(found[1])})
     patterns = (
         ("losses_row", rf"(?:stop(?: trading)? after|no (?:new )?trad(?:es?|ing) after|{_MAX}) ?{_N} (?:loss|losses) in a row(?: {_PER_DAY}| that day)?"),
         ("losses_day", rf"(?:stop(?: trading)? after|no (?:new )?trad(?:es?|ing) after|trade after|{_MAX}) ?{_N} (?:loss|losses|losing trades?)(?: {_PER_DAY}| in the day| today)?"),
@@ -162,6 +186,7 @@ def _amounts(low: str) -> Draft | None:
             rf"(?:lose |losing )?{_MAX}{_AMOUNT} {per}",
             rf"lose {_MAX}{_AMOUNT} {per}",
             rf"max(?:imum)? loss {over}{_AMOUNT} {per}",
+            rf"loss(?:es)? {per} ?:? ?(?:{_MAX})?{_AMOUNT}(?: {per})?",
         ):
             if (found := re.fullmatch(pattern, low)) and re.search(r"\b(?:los|drawdown)", low):
                 return Draft(metric, _amount(found))
@@ -178,6 +203,7 @@ def _amounts(low: str) -> Draft | None:
             rf"max(?:imum)? risk(?: {each})? {over}{_AMOUNT}(?: {each})?",
             rf"(?:{_MAX})?{_AMOUNT} (?:risk|max risk)(?: {each})?",
             rf"risk (?:{each} )?limit {over}{_AMOUNT}",
+            rf"risk {each} ?:? ?(?:{_MAX})?{_AMOUNT}(?: {each})?",
         )),
         ("margin", (
             rf"(?:use )?(?:{_MAX})?{_AMOUNT} (?:of |as )?margin",
@@ -287,7 +313,11 @@ def _rule(text: str, symbols: list[str], strategies: list[str]) -> Draft | None:
 
 def parse(text: str, symbols: list[str], strategies: list[str]) -> Draft | None:
     """Return the rule in a sentence, or ``None`` if any of it wasn't understood."""
-    cleaned, scope = take_scope(" ".join(text.replace("’", "'").split()).strip(" .!?:,-"))
+    text = " ".join(text.replace("’", "'").split()).strip(" .!?:,-")
+    for pattern, right in _SPELLING:
+        text = pattern.sub(right, text)
+    cleaned, scope = take_scope(text)
+    cleaned = _EVERYTHING.sub("", cleaned)
     said = _POSITIVE_OPENING.sub("", cleaned.strip(" .!?:,-"))
     if kept := _KEEP_TO.match(said):
         # "Keep me to 3 trades a day" sets a maximum.

@@ -192,7 +192,9 @@ def rules_panel(data: analysis.JournalData, account: dict | None) -> Text:
     today = datetime.now(timezone.utc).date()
     broken = {item.trade for item in findings if item.state == rule_checks.BROKEN}
     today_broken = sum(trade.day == today for trade in broken)
-    style = f"bold {RED}" if broken else GREEN
+    unclear = any(item.state == rule_checks.UNKNOWN for item in findings)
+    # Green only when there was nothing it couldn't check.
+    style = f"bold {RED}" if broken else "" if unclear else GREEN
     _row(text, "Broken", f"{len(broken)} of {len(trades)} trades", style)
     _row(text, "Today", f"{today_broken} broken", f"bold {RED}" if today_broken else "")
     if broken:
@@ -205,7 +207,7 @@ def rules_panel(data: analysis.JournalData, account: dict | None) -> Text:
     if caps:
         cap, done = min(caps), sum(trade.day == today for trade in trades)
         _row(text, "Trades", f"{done} of {cap} today", YELLOW if done >= cap else "")
-    if any(item.state == rule_checks.UNKNOWN for item in findings):
+    if unclear:
         text.append("\nSome trades can't be checked.", style=DIM)
     text.append("\nF4 for details", style=DIM)
     return text
