@@ -489,6 +489,9 @@ class ToolRunner:
         return {"shown_to_user": True, "not_taken": trade_id}
 
     def _tool_show_performance(self, period=None) -> dict:
+        # The period comes from the user's latest message: a model added "last 30 days"
+        # to "full analysis please", which silently left trades out.
+        period = self._user_text[-1] if self._user_text else period
         account = self._required_account()
         report, count = analysis.build_report(
             analysis.load_journal_data().for_account(account["account_key"]),

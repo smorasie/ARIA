@@ -220,7 +220,10 @@ _NOT_TAKEN_PATTERN = re.compile(
 _REPORT_PATTERN = re.compile(
     r"\b(?:expectancy|win ?rate|performance|stats|statistics|how am i doing|how did i do"
     r"|how have i (?:done|been doing)|best strategy|works? best|best time|worked best)\b"
-    r"|\bwhat(?:'s| is| was)\b.*\b(?:p&l|pnl|profit)\b",
+    r"|\bwhat(?:'s| is| was)\b.*\b(?:p&l|pnl|profit)\b"
+    r"|\banaly[sz](?:e|ing)\b[^.!?\n]*\b(?:trades|results|account)\b"
+    r"|\b(?:full|complete) analysis\b"
+    r"|\bhow many (?:closed |losing |winning )?trades\b",
     re.IGNORECASE | re.DOTALL,
 )
 _TRADE_ID_PATTERN = re.compile(rf"\b{journals.TRADE_ID}\b")
@@ -244,6 +247,17 @@ NOT_SAVED_NOTE = (
     "(Please note: nothing was saved just now. To change your account size, you can say "
     "something like \"my account is 8500 now\".)"
 )
+_CHANGE_CLAIM_PATTERN = re.compile(
+    r"\b(?:i'?ve|i have|i|successfully|has been|have been|been) "
+    r"(?:reset|removed|deleted|erased|archived|restored|cleared|wiped)\b",
+    re.IGNORECASE,
+)
+NOT_CHANGED_NOTE = (
+    "(Please note: nothing was changed just now. I can't reset, remove or erase anything "
+    "by saying so.)"
+)
+_SLASH_COMMAND = re.compile(r"/[a-z]+(?:\s.*)?", re.IGNORECASE)
+UNKNOWN_COMMAND = "I don't know that command, so nothing was changed."
 _SAVED_RESULT_KEYS = ("saved", "journal", "outcome", "not_taken")
 
 
@@ -613,6 +627,8 @@ class Conversation:
         # saved details may have changed
         self.messages[0]["content"] = _system_prompt(self.topic, account)
         self.messages.append({"role": "user", "content": text})
+        if _SLASH_COMMAND.fullmatch(text.strip()):
+            return self._reply(UNKNOWN_COMMAND)  # never left to the model to pretend
         update = saved_details_update(text)
         if not is_decision_question(text):
             if reply := self._about_accounts(text, account, update):
@@ -662,8 +678,11 @@ class Conversation:
                 reply = (message.get("content") or "").strip()
                 self.messages.append({"role": "assistant", "content": reply})
                 # A model can claim a change it never made, so check before showing it.
-                if not saved_this_turn and _SAVE_CLAIM_PATTERN.search(reply):
-                    reply = f"{reply}\n\n{NOT_SAVED_NOTE}"
+                if not saved_this_turn:
+                    if _CHANGE_CLAIM_PATTERN.search(reply):
+                        reply = f"{reply}\n\n{NOT_CHANGED_NOTE}"
+                    elif _SAVE_CLAIM_PATTERN.search(reply):
+                        reply = f"{reply}\n\n{NOT_SAVED_NOTE}"
                 return reply
             self.messages.append(
                 {
