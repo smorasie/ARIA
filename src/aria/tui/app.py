@@ -626,8 +626,15 @@ class AriaApp(App):
         session = self.sessions[chat_id]
         active = chat_id == self.active_id
         if activity in ("error", "success"):
-            session.mascot_feedback = (activity, monotonic() + 2)
-            self.set_timer(2, self._show_mascot)
+            feedback = session.mascot_feedback = (activity, monotonic() + 2)
+
+            def ended() -> None:
+                # A timer can fire just before its time, so this can't rely on the clock.
+                if session.mascot_feedback is feedback:
+                    session.mascot_feedback = None
+                self._show_mascot()
+
+            self.set_timer(2, ended)
             if active:
                 self._show_mascot()
             return
