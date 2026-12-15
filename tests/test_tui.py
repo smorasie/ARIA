@@ -173,6 +173,18 @@ def test_every_setup_field_and_button_fits(workspace, size):
     drive(script, size=size)
 
 
+def test_the_mascot_settles_even_if_its_timer_fires_early(ready, monkeypatch):
+    async def script(app, user):
+        await user.until(lambda: app.connection_checked)
+        # The clock hasn't reached the end when the timer fires.
+        monkeypatch.setattr("aria.tui.app.monotonic", lambda: 0.0)
+        app._mascot_activity(app.active_id, "success")
+        assert app.mascot.state == "success"
+        await user.until(lambda: app.mascot.state == "idle")
+
+    drive(script)
+
+
 def test_quitting_setup_saves_nothing(workspace):
     async def script(app, user):
         await user.pilot.click("#cancel")
