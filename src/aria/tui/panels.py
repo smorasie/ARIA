@@ -42,9 +42,9 @@ def badge(account: dict | None) -> Text:
     )
 
 
-def chat_tag(account: dict | None) -> Text:
+def chat_tag(account: dict | None, *, archived: bool = False) -> Text:
     if account is None:
-        return Text("no account", style=DIM)
+        return Text("archived" if archived else "no account", style=DIM)
     live = account["kind"] == "live"
     return Text(f"{'L' if live else 'P'}·{account['label']}", style=RED if live else PAPER)
 
@@ -72,7 +72,9 @@ def accounts_panel(
                 text.append(f"{change:>+9,.0f}", style=_result_style(change))
     if not found:
         text.append("\nNone set up yet.", style=DIM)
-    if loose := data.unassigned({account["account_key"] for account in found}):
+    if archived := len(accounts.archived_accounts()):
+        text.append(f"\nARCHIVED {archived} · F3 to restore", style=DIM)
+    if loose := data.unassigned(accounts.known_keys()):
         text.append(f"\nUNASSIGNED {loose} · F3 to review", style=YELLOW)
     return text
 
@@ -97,7 +99,9 @@ def account_panel(account: dict | None) -> Text:
     if change is not None:
         label = "Earned" if change >= 0 else "Lost"
         percent = change / start * 100
-        _row(text, label, f"{change:+,.2f} ({percent:+.1f}%)", f"bold {_result_style(change)}")
+        style = _result_style(change)
+        _row(text, label, f"{change:+,.2f}", f"bold {style}")
+        _row(text, "Change", f"{percent:+.2f}%", style)
     _row(text, "Risk", f"{risk * 100:g}% per trade")
     _row(text, "Max risk", f"{size * risk:,.2f} {currency}")
     _row(text, "Margin cap", f"{account['max_margin_fraction'] * 100:g}%")
@@ -126,7 +130,7 @@ def performance_panel(data: analysis.JournalData, account: dict | None) -> Text:
         _row(text, "Win rate", f"{summary.win_rate:.0%}")
         _row(text, "Expectancy", f"{summary.expectancy:+,.2f}", _result_style(summary.expectancy))
         if summary.r_expectancy is not None:
-            _row(text, "In R", f"{summary.r_expectancy:+.2f}R ({summary.r_trades} of {summary.trades})")
+            _row(text, "In R", f"{summary.r_expectancy:+.2f}R ({summary.r_trades}/{summary.trades})")
         if summary.average_win is not None:
             _row(text, "Avg win", f"{summary.average_win:+,.2f}")
         if summary.average_loss is not None:

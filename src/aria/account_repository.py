@@ -17,7 +17,7 @@ MAX_LABEL_LENGTH = 16
 _LABEL_PATTERN = re.compile(r"[^\W_][\w -]*")
 _COLUMNS = """id, account_key, label, kind, user_name, account_size, start_balance, risk_fraction,
               max_margin_fraction, leverage, account_currency,
-              created_at, updated_at, last_confirmed_at"""
+              created_at, updated_at, last_confirmed_at, archived_at"""
 
 
 class AccountAlreadyExistsError(RuntimeError):
@@ -26,6 +26,10 @@ class AccountAlreadyExistsError(RuntimeError):
 
 class AccountNotFoundError(LookupError):
     """Raised when an operation requires an account but none exists."""
+
+
+class AccountArchivedError(AccountNotFoundError):
+    """Raised when an operation would use an archived account."""
 
 
 class AccountChoiceError(RuntimeError):
@@ -154,12 +158,16 @@ def _utc_timestamp() -> str:
     )
 
 
-def _accounts(conn) -> list[dict]:
+def _every_account(conn) -> list[dict]:
     rows = conn.execute(
         f"""SELECT {_COLUMNS} FROM account_profiles
             WHERE kind IS NOT NULL AND account_key IS NOT NULL ORDER BY id"""
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def _accounts(conn) -> list[dict]:
+    return [account for account in _every_account(conn) if not account["archived_at"]]
 
 
 def _by_key(conn, account_key: str) -> dict:
@@ -169,7 +177,12 @@ def _by_key(conn, account_key: str) -> dict:
     ).fetchone()
     if row is None:
         raise AccountNotFoundError("That account no longer exists.")
-    return dict(row)
+    account = dict(row)
+    if account["archived_at"]:
+        raise AccountArchivedError(
+            f"{display_name(account)} is archived, so it is read-only until restored."
+        )
+    return account
 
 
 def _chosen(conn, account_key: str | None) -> dict | None:
@@ -184,9 +197,51 @@ def _chosen(conn, account_key: str | None) -> dict | None:
 
 
 def list_accounts() -> list[dict]:
-    """Return every account that has been set up, oldest first."""
+    """Return the accounts in use, oldest first. Archived ones are left out."""
     with database.get_conn() as conn:
         return _accounts(conn)
+
+
+def archived_accounts() -> list[dict]:
+    with database.get_conn() as conn:
+        return [account for account in _every_account(conn) if account["archived_at"]]
+
+
+def known_keys() -> set[str]:
+    """Return every account's key, so an archived account's journals keep their owner."""
+    with database.get_conn() as conn:
+        return {account["account_key"] for account in _every_account(conn)}
+
+
+def set_archived(keys: list[str], archived: bool) -> None:
+    """Archive or restore several accounts at once: all of them or none."""
+    with database.get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        found = {account["account_key"]: account for account in _every_account(conn)}
+        for key in keys:
+            if key not in found or bool(found[key]["archived_at"]) == archived:
+                state = "in use" if archived else "archived"
+                raise AccountNotFoundError(f"That account isn't {state}.")
+        now = _utc_timestamp()
+        for key in keys:
+            conn.execute(
+                "UPDATE account_profiles SET archived_at = ?, updated_at = ? WHERE account_key = ?",
+                (now if archived else None, now, key),
+            )
+
+
+def erase_accounts(keys: list[str] | None) -> None:
+    """Permanently erase accounts; ``None`` erases every profile."""
+    with database.get_conn() as conn:
+        # Overwrite the rows, so balances don't stay readable inside the database file.
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        if keys is None:
+            conn.execute("DELETE FROM account_profiles")
+        for key in keys or []:
+            conn.execute("DELETE FROM account_profiles WHERE account_key = ?", (key,))
+        conn.commit()
+        conn.execute("VACUUM")  # also clears older copies left behind by earlier updates
 
 
 def unfinished_profile() -> dict | None:
@@ -206,13 +261,13 @@ def saved_user_name() -> str | None:
     return row[0] if row else None
 
 
-def find_account(selector: str) -> dict:
+def find_account(selector: str, found: list[dict] | None = None) -> dict:
     """Return the account the user named: ``live-us``, ``LIVE · US`` or just ``us``."""
 
     def simple(text: str) -> str:
         return re.sub(r"[\W_]+", "-", text.casefold()).strip("-")
 
-    found = list_accounts()
+    found = list_accounts() if found is None else found
     wanted = simple(selector)
     exact = [a for a in found if wanted in (simple(slug(a)), simple(a["account_key"]))]
     matches = exact or [a for a in found if wanted == simple(a["label"])]
@@ -291,11 +346,12 @@ def create_account(
 
     with database.get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        for other in _accounts(conn):
+        for other in _every_account(conn):
             if (other["kind"], other["label"].casefold()) == (
                 fields["kind"], fields["label"].casefold()
             ):
-                raise AccountAlreadyExistsError(f"{display_name(other)} already exists.")
+                hint = " It is archived: restore it instead." if other["archived_at"] else ""
+                raise AccountAlreadyExistsError(f"{display_name(other)} already exists.{hint}")
 
         # New values are treated as confirmed at account creation.
         now = _utc_timestamp()
@@ -361,7 +417,7 @@ def update_account(
         if account is None:
             raise AccountNotFoundError("No account profile exists to update.")
         if "label" in fields:
-            for other in _accounts(conn):
+            for other in _every_account(conn):
                 if other["id"] != account["id"] and (
                     other["kind"], other["label"].casefold()
                 ) == (account["kind"], fields["label"].casefold()):

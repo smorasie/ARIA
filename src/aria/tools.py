@@ -381,6 +381,7 @@ class ToolRunner:
         ):
             result["declined"] = "The user chose not to create a journal."
             return result
+        self._required_account()  # it may have been archived while the question waited
         path = journals.create_journal(data, strategy=strategy, account=account)
         console.show(f"Journal created: {_shown_path(path)}")
         self._plan_numbers.clear()
@@ -445,6 +446,7 @@ class ToolRunner:
         ):
             return {"declined": "The user chose not to save this. Ask what to change."}
 
+        self._required_account()
         closed = journals.close_journal(
             trade_id,
             actual_entry=opening_price,
@@ -489,6 +491,7 @@ class ToolRunner:
             f"Mark this plan as not taken in {accounts.display_name(account)}?", account
         ):
             return {"declined": "The user chose not to change it."}
+        self._required_account()
         journals.mark_not_taken(trade_id, notes[0] if notes else None)
         console.show(f"Plan {trade_id} marked as not taken.")
         return {"shown_to_user": True, "not_taken": trade_id}

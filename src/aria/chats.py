@@ -44,6 +44,13 @@ def clean_title(text: str) -> str:
 
 
 def save_chat(chat: Chat) -> None:
+    """Save an existing chat. A deleted chat is never written back, such as after a reset."""
+    if not (Path(CHATS_DIR) / f"{chat.chat_id}.json").exists():
+        raise FileNotFoundError("the chat was deleted")
+    _write_chat(chat)
+
+
+def _write_chat(chat: Chat) -> None:
     """Write the chat in one step, so a crash cannot leave a half-written file."""
     folder = Path(CHATS_DIR)
     folder.mkdir(parents=True, exist_ok=True)
@@ -65,7 +72,7 @@ def create_chat(title: str = DEFAULT_TITLE, account_id: str | None = None) -> Ch
     chat = Chat(f"{now:%y%m%d-%H%M%S-%f}-{secrets.token_hex(2)}", clean_title(title))
     chat.account_id = account_id
     touch(chat)
-    save_chat(chat)
+    _write_chat(chat)
     return chat
 
 

@@ -73,9 +73,23 @@ the results panel is the total of the journals, which can cover an earlier balan
 - **Paper and live results** are never added together.
 
 Before its first upgrade to accounts, ARIA copies the database, journals and chats to
-`data/user/backups/`. It also keeps a copy of each journal before recording its account.
+`data/user/backups/`, and again before each later database upgrade. It also keeps a copy of each journal before recording its account.
 Older versions of ARIA can't open the upgraded database. To go back, close ARIA and copy
-the contents of the `before-v5` backup folder back into `data/user/`.
+the contents of that upgrade's `before-v…` backup folder back into `data/user/`.
+
+### Archive and reset
+
+Use `F3`, or type `/archive`, `/restore` or `/reset` on its own in the app. The model
+can't do any of them.
+
+- **Archive** hides one or more accounts and makes them read-only. Their journals are
+  kept out of totals and their chats are closed and kept. Restore them at any time.
+- **Reset** permanently erases one, several or all accounts. ARIA asks separately whether
+  to keep or delete their journals, chats and the backups, shows the exact counts, then
+  needs the account's name typed. Kept journals move to `data/user/archive/`. Backups hold
+  every account, so they are kept or deleted together. Resetting everything also takes
+  journals without an account, and asks you to set up again. Other folders in
+  `data/user/` are never touched.
 
 ## The app
 
@@ -94,7 +108,7 @@ open it again. Chats are saved in `data/user/chats/`.
 | `Ctrl+N` | New chat |
 | `Ctrl+W` | Close the chat |
 | `F2` | Rename the chat |
-| `F3` | Accounts: switch, add, edit, review unassigned journals |
+| `F3` | Accounts: switch, add, edit, review, archive, restore, reset |
 | `Ctrl+Up` / `Ctrl+Down` | Previous / next chat |
 | `Ctrl+B` | Toggle the overview on wide terminals, swap side panels on narrower terminals, or cycle views on compact terminals |
 | `Esc` | Cancel ARIA's question |
@@ -155,6 +169,9 @@ Everything can also be done with commands, without Ollama.
 .venv/bin/aria account add
 .venv/bin/aria account list
 .venv/bin/aria account assign
+.venv/bin/aria account archive live-us
+.venv/bin/aria account restore live-us
+.venv/bin/aria account reset live-us      # or --all
 .venv/bin/aria instrument add TEST --name "Example Future" --quote-currency EUR \
     --multiplier 1 --tick-size 1 --margin 500 --commission 2 --slippage-ticks 2
 .venv/bin/aria rate EUR 0.8
@@ -208,6 +225,7 @@ aria/
 │       ├── local/database.py   # SQLite setup and migrations
 │       ├── tui/                # the terminal app: layout, pop-ups, colours and logo
 │       ├── sql/                # schema, migrations and demo data
+│       ├── account_admin.py    # archive, restore and reset
 │       ├── account_repository.py
 │       ├── account_scope.py    # which account a message is about
 │       ├── account_setup.py    # account questions without the app

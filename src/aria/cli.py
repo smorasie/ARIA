@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timezone
 
 from aria import account_repository as accounts
-from aria import account_scope, account_setup
+from aria import account_admin, account_scope, account_setup
 from aria import analysis
 from aria import assistant
 from aria import exchange_rates as rates
@@ -41,13 +41,12 @@ def _required(args) -> dict:
 
 def _confirm_live(label: str, account: dict) -> bool:
     """Commands only ask before saving to a live account, where Enter means no."""
-    if account["kind"] != "live":
-        return True
     name = accounts.display_name(account)
-    if prompts.confirm_for_account(f"{label} {name}?", account):
-        return True
-    print(f"Nothing was saved to {name}.")
-    return False
+    if account["kind"] == "live" and not prompts.confirm_for_account(f"{label} {name}?", account):
+        print(f"Nothing was saved to {name}.")
+        return False
+    accounts.validate_account(account["account_key"])  # still not archived or erased
+    return True
 
 
 def _account_of(args, journal: dict) -> dict:
@@ -119,6 +118,8 @@ def _setup(args) -> int:
 
 def _account_list(_args) -> int:
     print(account_scope.accounts_summary().replace("### ", ""))
+    for account in accounts.archived_accounts():
+        print(f"Restore with: aria account restore {accounts.slug(account)}")
     for account in accounts.list_accounts():
         print(f"Use --account {accounts.slug(account)} for {accounts.display_name(account)}")
     return 0
@@ -133,6 +134,68 @@ def _account_add(_args) -> int:
 def _account_assign(_args) -> int:
     if not account_setup.review().groups:
         print("Every readable journal has an account.")
+    return 0
+
+
+def _named(names: list[str], found: list[dict]) -> list[dict]:
+    chosen = {}
+    for name in names:
+        account = accounts.find_account(name, found)
+        chosen[account["account_key"]] = account
+    return list(chosen.values())
+
+
+def _account_archive(args) -> int:
+    chosen = _named(args.names, accounts.list_accounts())
+    if not prompts.confirm(account_admin.archive_question(chosen), default=False):
+        print("Nothing was changed.")
+        return 0
+    account_admin.archive([account["account_key"] for account in chosen])
+    print("Archived. Undo with: aria account restore NAME")
+    return 0
+
+
+def _account_restore(args) -> int:
+    chosen = _named(args.names, accounts.archived_accounts())
+    account_admin.restore([account["account_key"] for account in chosen])
+    print(f"Restored {', '.join(accounts.display_name(account) for account in chosen)}.")
+    return 0
+
+
+def _account_reset(args) -> int:
+    if bool(args.names) == args.all:
+        raise ValueError("Name the accounts to reset, or use --all for everything.")
+    keys = None
+    if args.names:
+        found = accounts.list_accounts() + accounts.archived_accounts()
+        keys = [account["account_key"] for account in _named(args.names, found)]
+    plan = account_admin.plan_reset(keys)
+
+    keep = True
+    if plan.journals:
+        options = ["Keep them in the archive folder", "Delete them"]
+        keep = prompts.choose(f"What about the {len(plan.journals)} journals?", options) == 0
+    drop_chats = False
+    if plan.chat_files:
+        title = (
+            f"What about these chats: {', '.join(plan.chat_titles)}? "
+            "They can show balances and P&L, including other accounts'."
+        )
+        drop_chats = prompts.choose(title, ["Keep them, closed", "Delete them"]) == 1
+    drop_backups = False
+    if plan.backup_files:
+        title = "What about the backups? They hold copies of every account, so it's all or none."
+        drop_backups = prompts.choose(title, ["Keep all backups", "Delete all backups"]) == 1
+
+    print("\n" + account_admin.preview(plan, keep, drop_chats, drop_backups))
+    typed = input(f"Type {plan.phrase} to erase, or press Enter to cancel: ").strip()
+    if not plan.confirms(typed):
+        print("Nothing was changed.")
+        return 0
+    result = account_admin.reset(
+        plan, typed=typed, keep_journals=keep, delete_chats=drop_chats, delete_backups=drop_backups
+    )
+    print(account_admin.result_text(plan, result))
     return 0
 
 
@@ -260,7 +323,12 @@ def _plan(args) -> int:
 
 def _choose_open_trade(args) -> str:
     chosen = accounts.find_account(args.account) if args.account else None
-    planned = journals.planned_journals(chosen["account_key"] if chosen else None)
+    hidden = {account["account_key"] for account in accounts.archived_accounts()}
+    planned = [
+        plan
+        for plan in journals.planned_journals(chosen["account_key"] if chosen else None)
+        if journals.account_id_of(plan) not in hidden
+    ]
     if not planned:
         raise journals.JournalNotFoundError("No planned trades are waiting to be closed.")
     if len(planned) == 1:
@@ -412,6 +480,10 @@ def _chat(args) -> int:
         return run_app(getattr(args, "model", None))
     found = account_setup.review()
     if not accounts.list_accounts():
+        if accounts.archived_accounts():
+            raise ValueError(
+                "Every account is archived. Run: aria account restore NAME, or aria account add"
+            )
         if found.unassigned:
             print("ARIA needs an account before it can chat.")
         prompts.first_run_setup()
@@ -435,7 +507,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--plain", action="store_true", help="simple text chat, without the app")
     chat.set_defaults(handler=_chat)
 
-    account = commands.add_parser("account", help="list, add or assign accounts")
+    account = commands.add_parser("account", help="list, add, assign, archive or reset accounts")
     account_commands = account.add_subparsers(dest="action", required=True)
     listing = account_commands.add_parser("list", help="show every account")
     listing.set_defaults(handler=_account_list)
@@ -443,6 +515,16 @@ def build_parser() -> argparse.ArgumentParser:
     new.set_defaults(handler=_account_add)
     assign = account_commands.add_parser("assign", help="give unassigned journals an account")
     assign.set_defaults(handler=_account_assign)
+    archiving = account_commands.add_parser("archive", help="hide accounts, keeping their data")
+    archiving.add_argument("names", nargs="+", metavar="NAME")
+    archiving.set_defaults(handler=_account_archive)
+    restoring = account_commands.add_parser("restore", help="bring back archived accounts")
+    restoring.add_argument("names", nargs="+", metavar="NAME")
+    restoring.set_defaults(handler=_account_restore)
+    resetting = account_commands.add_parser("reset", help="permanently erase accounts")
+    resetting.add_argument("names", nargs="*", metavar="NAME")
+    resetting.add_argument("--all", action="store_true", help="every account and journal")
+    resetting.set_defaults(handler=_account_reset)
 
     # Every command that works on one account takes the same option.
     scoped = argparse.ArgumentParser(add_help=False)

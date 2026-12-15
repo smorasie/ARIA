@@ -14,16 +14,19 @@ from textual.message import Message
 from textual.widgets import ContentSwitcher, Footer, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+from aria import account_admin
 from aria import account_repository as accounts
 from aria import chats, journal_scan, prompts
-from aria.assistant import Activity, OllamaClient, selected_model
+from aria.assistant import ACCOUNT_COMMANDS, Activity, OllamaClient, selected_model
 from aria.tui import panels
 from aria.tui.dialogs import (
     AccountDialog,
     ChatNameDialog,
     ChoiceDialog,
+    ConfirmResetDialog,
     EditAccountDialog,
     ReminderDialog,
+    SelectDialog,
     SetupDialog,
     UserNameDialog,
 )
@@ -218,8 +221,8 @@ class AriaApp(App):
                 if not name:
                     return False
             await self._review(found, name)
-        if accounts.list_accounts():
-            return True
+        if accounts.list_accounts() or accounts.archived_accounts():
+            return True  # if all are archived, F3 restores one
         account = await self.push_screen_wait(SetupDialog())
         if account is None:
             return False
@@ -315,6 +318,10 @@ class AriaApp(App):
         self._store(session.chat)
         self._accounts_changed()
 
+    def _is_archived(self, session: ChatSession | None) -> bool:
+        key = session.chat.account_id if session else None
+        return bool(key) and any(a["account_key"] == key for a in accounts.archived_accounts())
+
     async def _pick_account(self, session: ChatSession, preselect: str | None = None) -> dict | None:
         options = [(a["account_key"], accounts.display_name(a)) for a in accounts.list_accounts()]
         options.append(("new", "+ New account"))
@@ -333,12 +340,143 @@ class AriaApp(App):
     def action_accounts(self) -> None:
         self.run_worker(self._accounts_menu(), group="accounts")
 
+    async def _account_command(self, command: str) -> None:
+        """Run a command the user typed on its own. It never reaches the model."""
+        action = {
+            "/archive": self._archive_accounts,
+            "/restore": self._restore_accounts,
+            "/reset": self._reset_accounts,
+        }.get(command, self._accounts_menu)
+        try:
+            await action()
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            self.notify(str(error), severity="error", markup=False)
+        self._accounts_changed()
+
+    def _any_chat_busy(self) -> bool:
+        if not any(session.busy for session in self.sessions.values()):
+            return False
+        self.notify("A chat is still working or waiting for your answer. Finish or cancel it first.")
+        return True
+
+    async def _archive_accounts(self) -> None:
+        if self._any_chat_busy():
+            return
+        found = accounts.list_accounts()
+        if not found:
+            self.notify("There is no account to archive.")
+            return
+        options = [(a["account_key"], accounts.display_name(a)) for a in found]
+        keys = await self.push_screen_wait(SelectDialog(" Archive accounts ", options))
+        if not keys:
+            return
+        question = account_admin.archive_question([a for a in found if a["account_key"] in keys])
+        answer = await self.push_screen_wait(
+            ChoiceDialog(" Archive ", question, [("no", "No"), ("yes", "Yes, archive")], "no")
+        )
+        if answer == "yes":
+            await self._retire_chats(account_admin.archive(keys), deleted=False)
+            self.notify("Archived. Restore with F3 at any time.")
+
+    async def _restore_accounts(self) -> None:
+        found = accounts.archived_accounts()
+        if not found:
+            self.notify("No account is archived.")
+            return
+        options = [(a["account_key"], accounts.display_name(a)) for a in found]
+        if keys := await self.push_screen_wait(SelectDialog(" Restore accounts ", options)):
+            account_admin.restore(keys)
+            self.notify("Restored. Its chats are under Closed: select one to reopen it.")
+
+    async def _ask_fate(
+        self, title: str, intro: str, keep: str, delete: str
+    ) -> str | None:
+        options = [("keep", keep), ("delete", delete)]
+        return await self.push_screen_wait(ChoiceDialog(title, intro, options))
+
+    async def _reset_accounts(self) -> None:
+        if self._any_chat_busy():
+            return
+        options = [(a["account_key"], accounts.display_name(a)) for a in accounts.list_accounts()]
+        options += [
+            (a["account_key"], f"{accounts.display_name(a)} (archived)")
+            for a in accounts.archived_accounts()
+        ]
+        options.append(("all", "EVERYTHING, including unassigned journals"))
+        chosen = await self.push_screen_wait(SelectDialog(" Reset: what to erase ", options))
+        if not chosen:
+            return
+        plan = account_admin.plan_reset(None if "all" in chosen else chosen)
+
+        fates = {"journals": "keep", "chats": "keep", "backups": "keep"}
+        questions = (
+            (
+                "journals", plan.journals,
+                f"What about the {len(plan.journals)} journals (JSON files)?",
+                "Keep them in the archive folder", "Delete them",
+            ),
+            (
+                "chats", plan.chat_files,
+                f"What about these chats: {', '.join(plan.chat_titles)}?\n"
+                "They can show balances and P&L, including other accounts'.",
+                "Keep them, closed", "Delete them",
+            ),
+            (
+                "backups", plan.backup_files,
+                f"What about the {len(plan.backup_files)} backup files?\n"
+                "They hold copies of every account, so it's all or none.",
+                "Keep all backups", "Delete all backups",
+            ),
+        )
+        for name, affected, intro, keep, delete in questions:
+            if affected:
+                answer = await self._ask_fate(f" Reset: {name} ", intro, keep, delete)
+                if answer is None:
+                    return
+                fates[name] = answer
+        choices = (fates["journals"] == "keep", fates["chats"] == "delete", fates["backups"] == "delete")
+        summary = account_admin.preview(plan, *choices)
+        typed = await self.push_screen_wait(ConfirmResetDialog(plan, summary))
+        if not typed:
+            return
+        result = account_admin.reset(
+            plan, typed=typed,
+            keep_journals=choices[0], delete_chats=choices[1], delete_backups=choices[2],
+        )
+        await self._retire_chats(list(result.chat_ids), deleted=result.chats_deleted)
+        self.notify(account_admin.result_text(plan, result), markup=False)
+        if not accounts.list_accounts() and not accounts.archived_accounts():
+            if not self.sessions:
+                await self._open_chat(chats.create_chat())
+            if not await self._set_up_accounts(await asyncio.to_thread(journal_scan.scan)):
+                self.exit()
+                return
+            self._bind_to_only_account()
+
+    async def _retire_chats(self, chat_ids: list[str], *, deleted: bool) -> None:
+        """Take archived or erased accounts' chats off the open list."""
+        going = [chat_id for chat_id in chat_ids if chat_id in self.sessions]
+        for chat_id in chat_ids:
+            if deleted:
+                self.closed.pop(chat_id, None)
+        for chat_id in going:
+            chat = self.sessions.pop(chat_id).chat
+            if not deleted:
+                chat.is_open = False
+                self.closed[chat_id] = chat
+        if self.active_id not in self.sessions:
+            self._activate(next(iter(self.sessions), None))
+        for chat_id in going:
+            await self._log(chat_id).remove()
+        self._show_chat_list()
+
     async def _accounts_menu(self) -> None:
         session = self.sessions.get(self.active_id or "")
         current = self._account_for(session)
         found = await asyncio.to_thread(journal_scan.scan)
         options = []
-        if session:
+        read_only = self._is_archived(session)
+        if session and not read_only:
             for account in accounts.list_accounts():
                 verb = "This chat:" if account == current else "Switch to:"
                 options.append((account["account_key"], f"{verb} {accounts.display_name(account)}"))
@@ -347,15 +485,23 @@ class AriaApp(App):
             options.append(("edit", f"Edit {accounts.display_name(current)}"))
         if found.groups:
             options.append(("review", f"Review unassigned journals ({found.unassigned})"))
+        if accounts.list_accounts():
+            options.append(("/archive", "Archive accounts"))
+        if accounts.archived_accounts():
+            options.append(("/restore", "Restore archived accounts"))
+        options.append(("/reset", "Reset: erase accounts"))
         preselect = current["account_key"] if current else None
         intro = "Each chat works on one account."
         answer = await self.push_screen_wait(ChoiceDialog(" Accounts ", intro, options, preselect))
+        if answer and answer.startswith("/"):
+            await self._account_command(answer)
+            return
         try:
             if answer == "review":
                 await self._review(found)
             elif answer == "new":
                 created = await self.push_screen_wait(AccountDialog())
-                if created and session and not current and not session.busy:
+                if created and session and not current and not read_only and not session.busy:
                     self._use_account(session, created)
             elif answer == "edit":
                 await self.push_screen_wait(EditAccountDialog(current))
@@ -473,13 +619,15 @@ class AriaApp(App):
         options = [Option(Text("+ New chat", style=RED), id="new")]
         options.append(Option(Text("OPEN", style=f"bold {DIM}"), disabled=True))
         by_key = {account["account_key"]: account for account in accounts.list_accounts()}
+        archived = {account["account_key"] for account in accounts.archived_accounts()}
         for chat_id, session in self.sessions.items():
             active = chat_id == self.active_id
             mark = "?" if session.question else "…" if session.busy else "●" if active else "○"
             colour = YELLOW if session.question or session.busy else RED if active else DIM
             label = Text.assemble((f"{mark} ", colour), (session.chat.title, "bold" if active else ""))
             label.append("  ")
-            label.append_text(panels.chat_tag(by_key.get(session.chat.account_id)))
+            key = session.chat.account_id
+            label.append_text(panels.chat_tag(by_key.get(key), archived=key in archived))
             options.append(Option(label, id=chat_id))
         if self.closed:
             options.append(Option(Text("CLOSED (select to reopen)", style=f"bold {DIM}"), disabled=True))
@@ -659,6 +807,11 @@ class AriaApp(App):
             self.exit()
             return
         elif self.starting:
+            return
+        elif text.lower() in ACCOUNT_COMMANDS:
+            self.run_worker(self._account_command(text.lower()), group="accounts")
+        elif self._is_archived(session):
+            self.notify("This chat's account is archived, so it is read-only. Restore it with F3.")
             return
         elif self._account_for(session) is None:
             self.run_worker(self._choose_then_send(session, text), group="accounts")

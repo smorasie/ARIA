@@ -15,7 +15,7 @@ placeholder is tracked so the directory exists in a fresh checkout.
 Trade journals are saved here as `YYMMDD-HHMM-{instrument}.json`, using UTC time.
 `metadata.account_id` says which account a journal belongs to. A second plan in the same
 minute gets an ID ending `.2`. ARIA's database, `aria.db`, and its automatic copies in
-`backups/` are saved here too.
+`backups/` are saved here too. Journals kept from a reset account are in `archive/`.
 
 ## Privacy
 

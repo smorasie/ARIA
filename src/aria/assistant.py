@@ -275,6 +275,12 @@ NOT_CHANGED_NOTE = (
     "by saying so.)"
 )
 _SLASH_COMMAND = re.compile(r"/[a-z]+(?:\s.*)?", re.IGNORECASE)
+ACCOUNT_COMMANDS = ("/accounts", "/archive", "/restore", "/reset")
+ADMIN_REPLY = (
+    "I can't do that from chat, so nothing was changed. You can do it yourself: press F3, "
+    "or type /archive, /restore or /reset on its own in the app. In a terminal use: "
+    "aria account archive, restore or reset."
+)
 UNKNOWN_COMMAND = "I don't know that command, so nothing was changed."
 _SAVED_RESULT_KEYS = ("saved", "journal", "outcome", "not_taken")
 
@@ -623,6 +629,8 @@ class Conversation:
         """Answer about accounts from Python's records, so the model never guesses."""
         if update:
             return None
+        if account_scope.is_admin_request(text):
+            return ADMIN_REPLY
         if account_scope.is_accounts_question(text):
             key = account["account_key"] if account else None
             console.show(f"\n{account_scope.accounts_summary(key)}\n")
@@ -646,7 +654,8 @@ class Conversation:
         self.messages[0]["content"] = _system_prompt(self.topic, account)
         self.messages.append({"role": "user", "content": text})
         if _SLASH_COMMAND.fullmatch(text.strip()):
-            return self._reply(UNKNOWN_COMMAND)  # never left to the model to pretend
+            known = text.strip().lower().split()[0] in ACCOUNT_COMMANDS
+            return self._reply(ADMIN_REPLY if known else UNKNOWN_COMMAND)  # never left to the model to pretend
         update = saved_details_update(text)
         if not is_decision_question(text):
             if reply := self._about_accounts(text, account, update):
