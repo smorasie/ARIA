@@ -2,7 +2,7 @@
 
 - **Finished:** Phase 0 — Foundation
 - **Current:** Phase 4 — Conversation and terminal experience
-- **Next task:** 3.8 Dashboard for each account
+- **Next task:** 3.9 Insights across accounts
 - **On hold:** 1.8 Forex in the terminal and journal
 
 ## Open questions
@@ -103,8 +103,8 @@ in `data/user/` are the journal; the database holds the account and instruments.
 | ✅ | 3.5 Clear handling of trades with no planned stop, which have no R value |
 | ✅ | 3.6 Warnings when a sample is too small to draw a conclusion from |
 | ✅ | 3.7 Trading rules: warnings when planning and closing, and breaks found in past trades |
-| 👉 | 3.8 Dashboard for each account: a graph of gains and a simple summary |
-| ⬜ | 3.9 Insights across accounts: best account, strategy and simple patterns |
+| ✅ | 3.8 Dashboard for each account: a graph of gains and a simple summary |
+| 👉 | 3.9 Insights across accounts: best account, strategy and simple patterns |
 
 ## Phase 4 — Conversation and terminal experience
 

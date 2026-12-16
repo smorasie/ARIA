@@ -192,3 +192,43 @@ AccountDialog.-tall #dialog Label { margin-top: 0; }
 #dialog .error.-shown { display: block; }
 #dialog .buttons { height: auto; margin-top: 1; align-horizontal: right; }
 #dialog Button { margin-left: 2; }
+
+/* The dashboard */
+#dash-head {
+    height: auto;
+    padding: 0 2;
+    background: $surface;
+    border-bottom: solid $line;
+}
+#dash-accounts, #dash-balance, #dash-periods { height: auto; }
+#dash-balance { color: $dim; }
+#dash-periods { margin-top: 1; }
+#dash-body { height: 1fr; }
+#dash-columns { height: 100%; }
+#dash-main { width: 1fr; height: 100%; padding: 1 2 0 2; }
+#dash-title { height: auto; margin-bottom: 1; }
+#gains { height: 1fr; min-height: 8; }
+#dash-readout { height: auto; min-height: 1; margin-top: 1; }
+#dash-table { display: none; height: 1fr; scrollbar-size-vertical: 1; }
+#dash-trades { height: auto; }
+#dash-side {
+    width: 40;
+    height: 100%;
+    padding: 1 1 0 2;
+    background: $surface;
+    border-left: solid $line;
+    scrollbar-size-vertical: 1;
+}
+#dash-summary { height: auto; }
+.-narrow #dash-side { width: 35; }
+.-short #dash-periods, .-tiny #dash-periods { margin-top: 0; }
+.-short #dash-title, .-tiny #dash-title { margin-bottom: 0; }
+.-short #dash-readout, .-tiny #dash-readout { margin-top: 0; }
+.-short #dash-main, .-tiny #dash-main { padding: 0 2; }
+.-compact #dash-head { padding: 0 1; }
+.-compact #dash-main { padding: 0 1; }
+.-compact #dash-columns { layout: vertical; height: auto; }
+.-compact #dash-main { width: 100%; height: auto; }
+.-compact #gains { height: 11; }
+.-compact #dash-table { height: 14; }
+.-compact #dash-side { width: 100%; height: auto; border: none; }

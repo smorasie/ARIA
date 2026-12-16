@@ -11,6 +11,9 @@ PAPER = "#8697b2"
 BADGE_TEXT = "#0b0e14"
 SURFACE = "#11151d"
 LINE = "#323b4c"
+# Faint fills between the gains line and zero.
+GAIN_WASH = "#14291f"
+LOSS_WASH = "#2b171d"
 
 THEME = Theme(
     name="aria",

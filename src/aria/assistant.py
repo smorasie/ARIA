@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Literal
 
 from aria import account_repository as accounts
-from aria import account_scope, console
+from aria import account_scope, console, dashboard, periods
 from aria import journal as journals
 from aria import prompts, rule_book, rule_text
 from aria.tools import TOOL_SCHEMAS, ToolRunner
@@ -692,6 +692,30 @@ class Conversation:
             )
         return None
 
+    def _about_dashboard(
+        self, text: str, account: dict, request: dashboard.Request
+    ) -> str:
+        """The dashboard as text, for plain chat. The app opens its screen instead."""
+        if request.help:
+            return dashboard.HOW
+        named = request.account
+        if named and named["account_key"] != account["account_key"]:
+            return (
+                f"This chat is {accounts.display_name(account)}, and that sounds like "
+                f"{accounts.display_name(named)}, so I haven't shown it. Use that account's "
+                "chat, or: aria dashboard --account NAME"
+            )
+        today = datetime.now(timezone.utc).date()
+        try:
+            if request.period:
+                period = periods.parse(request.period, today)
+            else:
+                period = dashboard.ask_period(today)
+            console.show(f"\n{dashboard.as_text(dashboard.for_account(account, period))}\n")
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            return f"I couldn't do that: {error}"
+        return "That's calculated by Python from your journals."
+
     def _about_rules(self, text: str, account: dict) -> str:
         """Rules are read, saved and checked by Python, so the model can't claim one."""
         # "for all live accounts" says who a rule covers. It isn't another account's name.
@@ -716,6 +740,10 @@ class Conversation:
         # saved details may have changed
         self.messages[0]["content"] = _system_prompt(self.topic, account)
         self.messages.append({"role": "user", "content": text})
+        if request := dashboard.read_request(text, accounts.list_accounts()):
+            if account is None:
+                return self._reply(CHOOSE_ACCOUNT)
+            return self._reply(self._about_dashboard(text, account, request))
         if rule_book.is_rule_message(text) and not (
             is_decision_question(text) and "rule" not in text.lower()
         ):
