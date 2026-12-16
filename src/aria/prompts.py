@@ -5,9 +5,11 @@ from an AI model.
 """
 
 import math
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from aria import account_repository as accounts
+from aria import console
 from aria import exchange_rates as rates
 from aria import journal as journals
 
@@ -26,13 +28,13 @@ def number(text: str) -> int | float:
 def ask_number(label: str) -> int | float:
     while True:
         try:
-            return number(input(f"{label}: ").strip())
+            return number(console.ask(f"{label}: ").strip())
         except ValueError as error:
-            print(error)
+            console.show(error)
 
 
 def ask_optional(label: str) -> str | None:
-    return input(f"{label} (Enter to skip): ").strip() or None
+    return console.ask(f"{label} (Enter to skip): ").strip() or None
 
 
 def ask_optional_number(label: str) -> int | float | None:
@@ -43,7 +45,7 @@ def ask_optional_number(label: str) -> int | float | None:
         try:
             return number(answer)
         except ValueError as error:
-            print(error)
+            console.show(error)
 
 
 def ask_quantity() -> int:
@@ -51,52 +53,184 @@ def ask_quantity() -> int:
         value = ask_number("Contracts")
         if isinstance(value, int) and value >= 1:
             return value
-        print("Contracts must be a whole number of at least one.")
+        console.show("Contracts must be a whole number of at least one.")
 
 
 def ask_time(label: str, trade_date: str, not_before: datetime | None = None) -> datetime:
     while True:
         try:
-            value = journals.parse_utc_time(input(f"{label}: "), trade_date)
+            value = journals.parse_utc_time(console.ask(f"{label}: "), trade_date)
         except ValueError as error:
-            print(error)
+            console.show(error)
             continue
         if not_before is not None and value < not_before:
-            print("Closing time cannot be before opening time.")
+            console.show("Closing time cannot be before opening time.")
             continue
         return value
 
 
 def ask_bullets(label: str) -> list[str]:
     """Collect one bullet per line until an empty line."""
-    print(f"{label} (one per line, empty line to finish):")
-    bullets = []
-    while line := input("- ").strip():
-        bullets.append(line.removeprefix("- ").strip())
-    return bullets
+    return [line.removeprefix("- ").strip() for line in console.ask_lines(label)]
 
 
 def ask_yes_no(label: str) -> bool | None:
     while True:
-        answer = input(f"{label} [y/n, Enter to skip]: ").strip().lower()
+        answer = console.ask(f"{label} [y/n, Enter to skip]: ").strip().lower()
         if not answer:
             return None
         if answer in {"y", "yes"}:
             return True
         if answer in {"n", "no"}:
             return False
-        print("Please answer y or n.")
+        console.show("Please answer y or n.")
 
 
-def confirm(label: str) -> bool:
-    """Ask for a yes or no answer; pressing Enter means yes."""
+def confirm(label: str, *, default: bool = True) -> bool:
+    """Ask for a yes or no answer; pressing Enter gives the default."""
     while True:
-        answer = input(f"{label} [Y/n]: ").strip().lower()
-        if answer in {"", "y", "yes"}:
+        answer = console.ask(f"{label} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+        if not answer:
+            return default
+        if answer in {"y", "yes"}:
             return True
         if answer in {"n", "no"}:
             return False
-        print("Please answer y or n.")
+        console.show("Please answer y or n.")
+
+
+def _may_already_count(account: dict, closed_at: str | None) -> bool:
+    """Whether the user stated the balance after this trade had closed.
+
+    Balances updated here don't count as stated, so recording several trades late still works.
+    """
+    try:
+        closed = datetime.fromisoformat(str(closed_at))
+        stated = datetime.fromisoformat(str(account["last_confirmed_at"]))
+    except ValueError:
+        return False
+    closed, stated = (
+        moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+        for moment in (closed, stated)
+    )
+    return stated > closed
+
+
+def offer_balance_update(account_key: str, closed: dict) -> None:
+    """After a close is saved, ask before adding its result to the balance.
+
+    The close is already saved, so nothing here may make it look as if it wasn't.
+    """
+    try:
+        net = closed["result"]["net_pnl"]
+        currency = closed["instrument"]["account_currency"]
+        while True:
+            account = accounts.validate_account(account_key)
+            name = accounts.display_name(account)
+            before = account["account_size"]
+            after = round(before + net, 2)
+            if currency != account["account_currency"]:
+                console.show(
+                    f"{name} balance not changed: the result is in {currency} and the "
+                    f"account is in {account['account_currency']}."
+                )
+                return
+            if not net:
+                return
+            if after <= 0:
+                console.show(
+                    f"{name} balance not changed: {before:,.2f} {net:+,.2f} would leave "
+                    f"{after:,.2f}. Enter the real balance with F3 and Edit."
+                )
+                return
+            default = account["kind"] != "live"
+            if _may_already_count(account, closed["execution"].get("closed_at")):
+                console.show(
+                    "You set this balance after the trade closed, so it may already "
+                    "include this result."
+                )
+                default = False
+            question = (
+                f"Update {name} balance {before:,.2f} → {after:,.2f} {currency} ({net:+,.2f})?"
+            )
+            if not confirm(question, default=default):
+                console.show(f"{name} balance left at {before:,.2f} {currency}.")
+                return
+            try:
+                accounts.update_account(
+                    account_key=account_key, account_size=after, expected_size=before
+                )
+            except accounts.BalanceChangedError as error:
+                console.show(f"{error} Here it is again.")
+                continue
+            console.show(f"{name} balance is now {after:,.2f} {currency}.")
+            return
+    except (EOFError, KeyboardInterrupt):
+        console.show("The trade is saved. The balance was not changed.")
+    except (ValueError, LookupError, RuntimeError, OSError, sqlite3.Error) as error:
+        console.show(f"The trade is saved, but the balance was not changed: {error}")
+
+
+def confirm_for_account(label: str, account: dict | None) -> bool:
+    """Confirm a save. For a live account, pressing Enter means no."""
+    return confirm(label, default=account is None or account["kind"] != "live")
+
+
+def _refuse_archived(journal: dict) -> None:
+    owner = journals.account_id_of(journal)
+    for account in accounts.archived_accounts():
+        if account["account_key"] == owner:
+            raise accounts.AccountArchivedError(
+                f"{accounts.display_name(account)} is archived, so its journals are read-only."
+            )
+
+
+def confirm_journal_deletion(
+    trade_id: str | None, account_id: str | None = None
+) -> str | None:
+    """Identify and delete an open journal after an explicit yes."""
+    if trade_id is None:
+        hidden = {account["account_key"] for account in accounts.archived_accounts()}
+        planned = [
+            plan
+            for plan in journals.planned_journals(account_id)
+            if journals.account_id_of(plan) not in hidden
+        ]
+        if not planned:
+            raise journals.JournalNotFoundError("There are no open plans to delete.")
+        if len(planned) == 1:
+            trade_id = planned[0]["trade_id"]
+        else:
+            console.show("Open plans")
+            for plan in planned:
+                console.show(
+                    f"  {plan['trade_id']}  {plan['instrument']['symbol']}  "
+                    f"{plan['plan']['direction']}"
+                )
+            trade_id = ask_optional("Trade ID to delete")
+            if trade_id is None:
+                return None
+    journal = journals.load_journal(trade_id)
+    if account_id is not None:
+        journals.require_account(journal, account_id)
+    journals.require_deletable_journal(trade_id, journal)
+    _refuse_archived(journal)
+    symbol = journal["instrument"]["symbol"]
+    direction = journal["plan"]["direction"]
+    owner = next(
+        (
+            f" from {accounts.display_name(account)}"
+            for account in accounts.list_accounts()
+            if account["account_key"] == journals.account_id_of(journal)
+        ),
+        "",
+    )
+    question = f"Permanently delete journal {trade_id} ({symbol} {direction}){owner}?"
+    if not ask_yes_no(question):
+        return None
+    _refuse_archived(journal)
+    journals.delete_journal(trade_id, confirmed_journal=journal)
+    return trade_id
 
 
 def _describe_age(record: dict) -> str:
@@ -118,7 +252,7 @@ def resolve_rate(currency: str, home_currency: str, override=None) -> int | floa
 
     record = rates.get_rate(currency, home_currency)
     if rates.is_fresh(record):
-        print(
+        console.show(
             f"Using 1 {currency} = {record['home_per_unit']:g} {home_currency} "
             f"(updated {_describe_age(record)})."
         )
@@ -132,7 +266,7 @@ def resolve_rate(currency: str, home_currency: str, override=None) -> int | floa
         try:
             rates.save_rate(currency, home_currency, value)
         except ValueError as error:
-            print(error)
+            console.show(error)
             continue
         return value
 
@@ -140,58 +274,151 @@ def resolve_rate(currency: str, home_currency: str, override=None) -> int | floa
 ACCOUNT_REMINDER_AGE = timedelta(days=7)
 
 
-def _ask_until_valid(label: str, convert):
+def ask_until_valid(label: str, convert):
     """Ask until ``convert`` accepts the answer, showing why it did not."""
     while True:
         try:
-            return convert(input(f"{label}: ").strip())
+            return convert(console.ask(f"{label}: ").strip())
         except ValueError as error:
-            print(error)
+            console.show(error)
 
 
-def _account_size(text: str) -> int | float:
+def parse_account_size(text: str) -> int | float:
     value = number(text)
     if value <= 0:
         raise ValueError("Account size must be greater than zero.")
     return value
 
 
-def _risk_fraction(text: str) -> float:
+def parse_risk_fraction(text: str) -> float:
     value = number(text.removesuffix("%").strip())
     if not 0 < value <= 100:
         raise ValueError("Risk must be above 0 and at most 100 percent.")
     return value / 100
 
 
-def _home_currency(text: str) -> str:
+def parse_home_currency(text: str) -> str:
     return rates.normalize_currency(text)
 
 
-def _user_name(text: str) -> str:
+def parse_user_name(text: str) -> str:
     if not text:
         raise ValueError("Please enter a name.")
     return text
 
 
-def first_run_setup() -> dict:
-    """Ask for everything ARIA needs to remember, then save it."""
-    print("Welcome to ARIA. Let's get you set up. I'll remember this for next time.\n")
-    name = _ask_until_valid("What's your name?", _user_name)
-    currency = _ask_until_valid("Your account (home) currency, such as GBP", _home_currency)
-    size = _ask_until_valid(f"Your account size in {currency}", _account_size)
-    risk = _ask_until_valid("How much do you risk per trade, in percent?", _risk_fraction)
-    account = accounts.create_account(
+def parse_percent(text: str) -> float:
+    value = number(text.removesuffix("%").strip())
+    if not 0 < value <= 100:
+        raise ValueError("It must be above 0 and at most 100 percent.")
+    return value / 100
+
+
+DEFAULT_MARGIN_PERCENT = "50"
+
+
+def ask_with_default(label: str, convert, default: str | None = None):
+    if not default:
+        return ask_until_valid(label, convert)
+    return ask_until_valid(f"{label} [{default}]", lambda text: convert(text or default))
+
+
+def ask_new_account(suggested: dict | None = None, *, label: str | None = None) -> dict:
+    """Ask for everything a new account needs, then save it.
+
+    ``suggested`` only pre-fills answers. A balance is never suggested.
+    """
+    values = suggested or {}
+    name = accounts.saved_user_name()
+    if not name:
+        name = ask_until_valid("What's your name?", parse_user_name)
+    kind = ask_with_default("Paper or live?", accounts.clean_kind, values.get("kind"))
+    existing = accounts.list_accounts()
+
+    def free_label(text: str) -> str:
+        cleaned = accounts.clean_label(text)
+        for other in existing:
+            if (other["kind"], other["label"].casefold()) == (kind, cleaned.casefold()):
+                raise ValueError(f"{accounts.display_name(other)} already exists.")
+        return cleaned
+
+    first_account = label is not None  # a brand new account, so it starts with today's balance
+    if label is None:
+        label = ask_with_default(
+            "A short name for the account, such as US", free_label, values.get("label")
+        )
+    currency = ask_with_default(
+        "Account (home) currency, such as GBP", parse_home_currency, values.get("currency")
+    )
+    start = None
+    if not first_account:
+        start = ask_until_valid(
+            f"Start balance in {currency}, to track what it earns or loses",
+            lambda text: parse_account_size(text.replace(",", "")),
+        )
+    size = ask_until_valid(
+        f"Account size in {currency}, as it is now",
+        lambda text: parse_account_size(text.replace(",", "")),
+    )
+    risk = ask_with_default(
+        "How much do you risk per trade, in percent?", parse_risk_fraction, values.get("risk")
+    )
+    margin = ask_with_default(
+        "Most of the account to use as margin, in percent",
+        parse_percent,
+        values.get("margin") or DEFAULT_MARGIN_PERCENT,
+    )
+    return accounts.create_account(
         account_size=size,
         risk_fraction=risk,
         leverage=1,
         account_currency=currency,
         user_name=name,
+        kind=kind,
+        label=label,
+        max_margin_fraction=margin,
+        start_balance=size if start is None else start,
     )
-    print(f"\nYou're all set, {name}: {size:,.2f} {currency}, risking {risk * 100:g}% per trade.\n")
+
+
+def first_run_setup() -> dict:
+    """Ask for everything ARIA needs to remember, then save it."""
+    console.show("Welcome to ARIA. Let's get you set up. I'll remember this for next time.\n")
+    account = ask_new_account(label="Main")
+    console.show(
+        f"\nYou're all set, {account['user_name']}: {accounts.display_name(account)}, "
+        f"{account['account_size']:,.2f} {account['account_currency']}, "
+        f"risking {account['risk_fraction'] * 100:g}% per trade.\n"
+    )
     return account
 
 
-def _confirmed_age(account: dict, now: datetime) -> timedelta:
+def choose(title: str, options: list[str], *, default: int | None = None, other=None):
+    """Ask the user to pick a numbered option and return its position.
+
+    ``other``, if given, reads an answer typed in words. It returns ``None`` if it can't.
+    """
+    console.show(title)
+    for position, option in enumerate(options, 1):
+        console.show(f"  {position}. {option}")
+
+    def picked(text: str) -> int:
+        if not text and default is not None:
+            return default
+        if not text.isdecimal() or not 1 <= int(text) <= len(options):
+            wanted = f"Choose a number from 1 to {len(options)}"
+            if other:
+                if text and not text.isdecimal() and (found := other(text)) is not None:
+                    return found
+                wanted += ", or type it in words"
+            raise ValueError(f"{wanted}.")
+        return int(text) - 1
+
+    hint = "" if default is None else f" [{default + 1}]"
+    return ask_until_valid(f"Number{hint}", picked)
+
+
+def confirmed_age(account: dict, now: datetime) -> timedelta:
     try:
         confirmed = datetime.fromisoformat(str(account["last_confirmed_at"]))
     except ValueError:
@@ -204,23 +431,27 @@ def _confirmed_age(account: dict, now: datetime) -> timedelta:
 def remind_if_account_is_old(account: dict, *, now: datetime | None = None) -> dict:
     """Ask for the current account size if it was last confirmed a week or more ago."""
     current = now or datetime.now(timezone.utc)
-    age = _confirmed_age(account, current)
+    age = confirmed_age(account, current)
     if age < ACCOUNT_REMINDER_AGE:
         return account
 
     currency = account["account_currency"]
-    print(
-        f"It's been {age.days} days since your account size was last updated. "
+    console.show(
+        f"{accounts.display_name(account)}: "
+        f"it's been {age.days} days since your account size was last updated. "
         f"I have {account['account_size']:,.2f} {currency}."
     )
     while True:
-        answer = input(f"Current size in {currency} (Enter if it hasn't changed): ").strip()
+        answer = console.ask(f"Current size in {currency} (Enter if it hasn't changed): ").strip()
         if not answer:
             break
         try:
-            accounts.update_account(account_size=_account_size(answer.replace(",", "")))
+            accounts.update_account(
+                account_size=parse_account_size(answer.replace(",", "")),
+                account_key=account["account_key"],
+            )
         except ValueError as error:
-            print(error)
+            console.show(error)
             continue
         break
-    return accounts.confirm_account()
+    return accounts.confirm_account(account["account_key"])

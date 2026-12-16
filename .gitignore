@@ -22,3 +22,6 @@ data/user/*
 
 # change logs (local only)
 docs/changes/
+
+# personal guides (local only)
+/FOREX_GUIDE.md

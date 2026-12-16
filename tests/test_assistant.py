@@ -74,7 +74,8 @@ def answers(monkeypatch):
 @pytest.fixture
 def ready(workspace):
     accounts.create_account(
-        account_size=10_000, risk_fraction=0.01, leverage=1, account_currency="GBP"
+        account_size=10_000, risk_fraction=0.01, leverage=1, account_currency="GBP",
+        kind="paper", max_margin_fraction=0.5,
     )
     instruments.save_futures_instrument(
         symbol="TEST",
@@ -134,6 +135,48 @@ def test_false_claim_of_saving_is_corrected_by_python(ready, claim):
     assert reply.startswith(claim)
     assert reply.endswith(assistant.NOT_SAVED_NOTE)
     assert accounts.retrieve_active_account()["account_size"] == 10_000
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # The real reply that was wrongly corrected.
+        "Your account is LIVE · TWR. You have one instrument saved: Micro-DAX Futures (FDX). "
+        "No exchange rates have been set, and there are no trades waiting to be closed.",
+        "Saved instruments: FDX.",
+        "The exit reason was not recorded.",
+        "No exchange rates have been saved.",
+        "Nothing has been saved.",
+        "You have 6 closed trades recorded.",
+        "Your balance was last updated today.",
+        "Would you like it saved?",
+        "Is that saved anywhere?",
+    ],
+)
+def test_saying_what_is_saved_is_not_a_claim_of_saving(ready, statement):
+    reply = assistant.Conversation(ScriptedModel(_say(statement))).send("what have I got?")
+
+    assert reply == statement
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Got it, saved.",
+        "Don't worry, it's saved.",
+        "No problem, I’ve updated that.",
+        "I saved your trade.",
+        "Your trade has been recorded.",
+        "FDX has been saved.",
+        "Your risk is now 2%.",
+        "The balance is updated. Anything else?",
+        "**Saved!**",
+        "Successfully logged.",
+        "I have changed your margin cap.",
+    ],
+)
+def test_claims_of_saving_are_still_caught(claim):
+    assert assistant.claims_a_save(claim)
 
 
 def test_true_claim_of_saving_gets_no_correction(ready, answers):
@@ -253,7 +296,7 @@ def test_closed_trade_prices_cannot_start_a_new_plan(ready, answers):
     _planned(ready, answers)
     runner = ToolRunner()
     runner.record_user_message(CLOSE_TEXT)
-    answers("y")
+    answers("y", "n")
     closed = json.loads(
         runner.run("close_trade", {**CLOSE_ARGS, "notes": ["Waited for confirmation"]})
     )
@@ -336,7 +379,7 @@ CLOSE_ARGS = {
 
 def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, capsys):
     path = _planned(ready, answers)
-    answers("y")  # confirm; the saved rate is fresh, so no rate question
+    answers("y", "n")  # confirm, keep the balance; the saved rate is fresh, so no rate question
     # The model tries to reword the notes; Python uses the user's own bullets instead.
     model = ScriptedModel(
         _extracted(notes=["I displayed admirable patience."], **CLOSE_ARGS),
@@ -357,6 +400,53 @@ def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, cap
         "Waited for confirmation",
         "Took profit early",
     ]
+
+
+def _close_as_journal(path, trade_id, net_pnl):
+    """Copy a planned journal into a closed trade with the given id and result."""
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    journal["trade_id"] = trade_id
+    journal["metadata"]["date"] = f"20{trade_id[:2]}-{trade_id[2:4]}-{trade_id[4:6]}"
+    journal["execution"]["status"] = "closed"
+    journal["result"]["net_pnl"] = net_pnl
+    (path.parent / f"{trade_id}-test.json").write_text(json.dumps(journal), encoding="utf-8")
+
+
+def test_list_trades_shows_closed_trades_newest_first(ready, answers, capsys):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", -20.5)
+    _close_as_journal(path, "261102-0900", 30.0)
+    capsys.readouterr()
+    runner = ToolRunner()
+
+    result = json.loads(runner.run("list_trades", {"count": 1}))
+    status = json.loads(runner.run("get_status", {}))
+
+    assert result["closed_trades"] == 2
+    assert [row["trade_id"] for row in result["trades"]] == ["261102-0900"]
+    assert result["trades"][0]["net_pnl"] == 30.0
+    assert "261102-0900  TEST  short  +30.00 GBP" in capsys.readouterr().out
+    assert status["closed_trades"] == 2
+    assert len(status["trades_waiting_to_close"]) == 1  # the plan is still open
+
+
+def test_listed_trades_get_a_fixed_reply(ready, answers):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", 5.0)
+    model = ScriptedModel(_call("list_trades"), _say("You made a fortune!"))
+
+    reply = assistant.Conversation(model).send("Tell me about my latest trades")
+
+    assert reply.startswith("Those are from your journals: 1 closed trades in all.")
+
+
+def test_list_trades_ignores_a_made_up_count(ready, answers):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", 5.0)
+
+    result = json.loads(ToolRunner().run("list_trades", {"count": "lots"}))
+
+    assert result["closed_trades"] == 1
 
 
 def test_notes_rewritten_by_the_model_are_refused(ready, answers):
@@ -406,7 +496,7 @@ def test_declining_a_close_leaves_the_journal_unchanged(ready, answers):
 
 def test_negative_platform_pnl_keeps_its_sign(ready, answers):
     path = _planned(ready, answers)
-    answers("y")
+    answers("y", "n")
     model = ScriptedModel(_extracted(realised_pnl=42.5, **CLOSE_ARGS), _say("OK."))
 
     assistant.Conversation(model).send(f"{CLOSE_TEXT}\nPlatform says -42.5")
@@ -464,7 +554,7 @@ def test_bullet_notes_are_exact():
 
 
 def test_setup_and_instrument_need_stated_values_and_confirmation(workspace, answers):
-    answers("y", "y")
+    answers("y", "paper", "", "y")
     model = ScriptedModel(
         _call("setup_account", account_size=8000, risk_percent=2, home_currency="GBP"),
         _say("Saved."),
@@ -520,6 +610,7 @@ def test_no_order_placing_tool_exists():
         "get_status",
         "plan_trade",
         "close_trade",
+        "list_trades",
         "get_journal",
         "mark_not_taken",
         "show_performance",
@@ -584,8 +675,14 @@ def fake_ollama():
         def do_POST(self):
             length = int(self.headers["Content-Length"])
             state["request"] = json.loads(self.rfile.read(length))
-            payload = json.dumps(state["body"]).encode("utf-8")
+            body = state["body"]
+            streaming = isinstance(body, list)
+            payload = (
+                "\n".join(json.dumps(chunk) for chunk in body) + "\n"
+                if streaming else json.dumps(body)
+            ).encode("utf-8")
             self.send_response(state["status"])
+            self.send_header("Content-Type", "application/x-ndjson" if streaming else "application/json")
             self.end_headers()
             self.wfile.write(payload)
 
@@ -620,6 +717,23 @@ def test_client_sends_forced_format(fake_ollama):
     assistant.OllamaClient("m", fake_ollama["url"]).chat([], [], response_format=schema)
 
     assert fake_ollama["request"]["format"] == schema
+
+
+def test_client_streams_text_and_accumulates_tool_calls(fake_ollama):
+    call = {"function": {"name": "get_status", "arguments": {}}}
+    fake_ollama["body"] = [
+        {"message": {"content": "Checking "}, "done": False},
+        {"message": {"content": "now", "tool_calls": [call]}, "done": False},
+        {"message": {"content": ""}, "done": True},
+    ]
+    tokens = []
+    client = assistant.OllamaClient("m", fake_ollama["url"])
+
+    reply = client.stream_chat([], assistant.TOOL_SCHEMAS, on_token=lambda: tokens.append(True))
+
+    assert fake_ollama["request"]["stream"] is True
+    assert tokens == [True, True]
+    assert reply == {"role": "assistant", "content": "Checking now", "tool_calls": [call]}
 
 
 def test_client_reports_missing_model(fake_ollama):
