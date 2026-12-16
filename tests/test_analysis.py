@@ -367,8 +367,6 @@ class NoModel:
         "What is my win rate",
         "how am I doing?",
         "show my stats for last month",
-        "look at last month, which strategy worked best and when?",
-        "which strategy works best for me",
         "what was my profit in November?",
     ],
 )
@@ -379,6 +377,27 @@ def test_performance_questions_are_answered_by_python(workspace, capsys, text):
 
     assert reply == "Those figures are calculated directly from your journals."
     assert "Performance:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("text", "sections"),
+    [
+        ("look at last month, which strategy worked best and when?", ["Winning strategy", "Time of day"]),
+        ("which strategy works best for me", ["Winning strategy"]),
+    ],
+)
+def test_which_is_best_is_answered_by_insights(workspace, capsys, text, sections):
+    _write_journal(net=10.0)
+
+    reply = assistant.Conversation(NoModel()).send(text)
+
+    assert "worked out by Python" in reply
+    shown = capsys.readouterr().out
+    if "last month" in text:
+        # The month is still honoured: this journal may fall outside it.
+        assert analysis.period_from_text(text).label in shown
+    if "No closed trades in this period" not in shown:
+        assert all(section in shown for section in sections)
 
 
 def test_chat_uses_the_period_asked_for(workspace, capsys):

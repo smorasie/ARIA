@@ -1,6 +1,7 @@
 """ARIA's terminal commands. ARIA only plans and records trades; it never trades."""
 
 import argparse
+import dataclasses
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -12,7 +13,8 @@ from aria import assistant
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
-from aria import dashboard, journal_scan, periods, prompts, rule_book, rule_text, rules
+from aria import dashboard, insight_questions, insight_report, journal_scan, periods, prompts
+from aria import rule_book, rule_text, rules
 from aria.local import database
 from aria.paths import require_project_folder
 from aria.position_calculator import position_calculator
@@ -456,6 +458,19 @@ def _delete(args) -> int:
     return 0
 
 
+def _insights(args) -> int:
+    """Compare every account, or look at the one named."""
+    request = insight_questions.from_words(args.words)
+    if request.error:
+        raise ValueError(request.error)
+    if args.account:
+        key = accounts.find_account(args.account)["account_key"]
+        request = dataclasses.replace(request, account_key=key)
+    shown, reply = insight_report.answer(request)
+    print(shown.replace("### ", "") if shown else reply)
+    return 0
+
+
 def _dashboard(args) -> int:
     """Show each account's dashboard, or the one named."""
     found = [accounts.find_account(args.account)] if args.account else accounts.list_accounts()
@@ -668,6 +683,17 @@ def build_parser() -> argparse.ArgumentParser:
         "period", nargs="*", help="any period, such as: last 2 weeks, since 1 dec, all"
     )
     board.set_defaults(handler=_dashboard)
+
+    looking = commands.add_parser(
+        "insights",
+        parents=[scoped],
+        help="compare your accounts: best account, winning strategy and patterns",
+    )
+    looking.add_argument(
+        "words", nargs="*",
+        help=f"{insight_questions.WORDS_HELP.replace('%', '%%')}, then any period",
+    )
+    looking.set_defaults(handler=_insights)
 
     rule = commands.add_parser(
         "rules", parents=[scoped], help="show, add or change your trading rules"
