@@ -25,3 +25,7 @@ docs/changes/
 
 # personal guides (local only)
 /FOREX_GUIDE.md
+venv/
+node_modules/
+dist/
+build/
