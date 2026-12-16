@@ -81,7 +81,8 @@ def test_planned_journal_maps_calculator_values(journal_dir):
     assert journal["metadata"] == {
         "date": "2026-01-05",
         "session": "Morning",
-        "account_type": "paper",
+        "account_id": None,
+        "account_type": None,
     }
     assert journal["execution"]["status"] == "planned"
     plan = journal["plan"]

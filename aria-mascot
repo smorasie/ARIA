@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Standalone Textual demo for the procedural Aria mascot."""
+
+import argparse
+import os
+from pathlib import Path
+import sys
+
+from rich.console import Console
+from textual import events
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Center
+from textual.widgets import Static
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+
+from aria.tui.braille_mascot import STATES, render_ansi
+from aria.tui.mascot_widget import BrailleMascot
+from aria.tui.theme import THEME
+
+
+class MascotDemo(App):
+    TITLE = "ARIA mascot"
+    ENABLE_COMMAND_PALETTE = False
+    CSS = """
+    Screen {
+        background: $surface;
+        color: $foreground;
+        align-horizontal: center;
+    }
+    #state {
+        width: 100%; height: 1; margin-top: 1; text-align: center;
+        color: $success; text-style: bold;
+    }
+    #help { width: 100%; height: auto; text-align: center; color: $text-muted; }
+    """
+    BINDINGS = [
+        *(Binding(str(index), f"pose('{state}')", state.title())
+          for index, state in enumerate(STATES, 1)),
+        Binding("space", "auto", "Cycle"),
+        Binding("ctrl+b", "mascot", "Toggle mascot"),
+        Binding("q", "quit", "Quit"),
+    ]
+
+    def __init__(self, width: int, height: int, start: str) -> None:
+        super().__init__()
+        self.register_theme(THEME)
+        self.theme = THEME.name
+        self.mascot = BrailleMascot(width, height)
+        self.start = start
+        self.cycle = True
+        self._pose_timer = None
+        self._tokens = None
+        self._terminal_focused = True
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="state")
+        with Center():
+            yield self.mascot
+        yield Static("1 Idle  2 Thinking  3 Working\n4 Success  5 Error  Space Cycle  Q Quit", id="help")
+
+    def on_mount(self) -> None:
+        self._select(self.start)
+
+    def on_app_focus(self, event: events.AppFocus) -> None:
+        self._terminal_focused = True
+        self.mascot.set_terminal_focus(True)
+        if self.mascot.state == "working" and self._tokens:
+            self._tokens.resume()
+
+    def on_app_blur(self, event: events.AppBlur) -> None:
+        self._terminal_focused = False
+        self.mascot.set_terminal_focus(False)
+        if self._tokens:
+            self._tokens.pause()
+
+    def _select(self, state: str) -> None:
+        self.mascot.set_state(state)
+        self.query_one("#state", Static).update(state.upper())
+        if self._pose_timer:
+            self._pose_timer.stop()
+        if self._tokens:
+            self._tokens.stop()
+            self._tokens = None
+        if state == "working":
+            self._tokens = self.set_interval(
+                0.19, self.mascot.token_arrived, pause=not self._terminal_focused,
+            )
+        if self.cycle:
+            next_state = STATES[(STATES.index(state) + 1) % len(STATES)]
+            hold = {"idle": 6.2, "thinking": 3.5, "working": 3.5, "success": 2, "error": 2}
+            self._pose_timer = self.set_timer(hold[state], lambda: self._select(next_state))
+        elif state == "success":
+            self._pose_timer = self.set_timer(2, lambda: self._select("idle"))
+
+    def action_pose(self, state: str) -> None:
+        self.cycle = False
+        self._select(state)
+
+    def action_auto(self) -> None:
+        self.cycle = True
+        self._select("idle")
+
+    def action_mascot(self) -> None:
+        self.mascot.display = not self.mascot.display
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--width", type=int, default=40, help="columns (sidebar: 28)")
+    parser.add_argument("--height", type=int, default=20, help="rows (sidebar: 14)")
+    parser.add_argument("--state", choices=STATES, default="idle")
+    parser.add_argument("--still", action="store_true", help="print one ANSI frame and exit")
+    parser.add_argument("--color", choices=("auto", "truecolor", "256"), default="auto")
+    args = parser.parse_args()
+    if min(args.width, args.height) < 3:
+        parser.error("--width and --height must be at least 3")
+    use_256 = args.color == "256" or (
+        args.color == "auto" and os.environ.get("COLORTERM", "").lower() not in {"24bit", "truecolor"}
+    )
+    if args.still or not sys.stdout.isatty():
+        print("\n".join(render_ansi(1.0, args.state, args.width, args.height, use_256=use_256)))
+    else:
+        app = MascotDemo(args.width, args.height, args.state)
+        app.console = Console(
+            color_system="256" if use_256 else "truecolor", file=app.console.file,
+            highlight=False, emoji=False, legacy_windows=False,
+        )
+        app.run()
+
+
+if __name__ == "__main__":
+    main()

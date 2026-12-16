@@ -10,17 +10,23 @@ The model is treated as an unreliable messenger:
 
 import json
 import re
+from pathlib import Path
 
 from aria import account_repository as accounts
 from aria import analysis
+from aria import console
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
 from aria import prompts
+from aria import rule_book, rule_checks, rules
+from aria.paths import PROJECT_ROOT
 from aria.position_calculator import position_calculator
 
 _NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?|\.\d+")
 _TIME_PATTERN = re.compile(r"\b\d{1,2}:\d{2}\b")
+DEFAULT_TRADES_LISTED = 10
+MAX_TRADES_LISTED = 50
 
 
 def _function(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -41,7 +47,8 @@ def _function(name: str, description: str, properties: dict, required: list[str]
 TOOL_SCHEMAS = [
     _function(
         "get_status",
-        "Show the account, saved instruments, exchange rates and trades waiting to be closed.",
+        "Show this chat's account, saved instruments, exchange rates, plans waiting to be closed "
+        "and how many trades are closed. For past trades, use list_trades.",
         {},
         [],
     ),
@@ -66,7 +73,7 @@ TOOL_SCHEMAS = [
         "close_trade",
         "Record the result of a trade in its journal. Times are UTC HH:MM.",
         {
-            "trade_id": {"type": "string", "description": "YYMMDD-HHMM, if known"},
+            "trade_id": {"type": "string", "description": "YYMMDD-HHMM or YYMMDD-HHMM.2, if known"},
             "opening_price": {"type": "number"},
             "closing_price": {"type": "number"},
             "contracts": {"type": "integer"},
@@ -83,6 +90,17 @@ TOOL_SCHEMAS = [
             },
         },
         ["opening_price", "closing_price", "contracts", "opening_time", "closing_time"],
+    ),
+    _function(
+        "list_trades",
+        "List this chat's account's latest closed trades, newest first.",
+        {
+            "count": {
+                "type": "integer",
+                "description": "How many trades to list, if the user said. Default 10.",
+            }
+        },
+        [],
     ),
     _function(
         "get_journal",
@@ -118,10 +136,12 @@ TOOL_SCHEMAS = [
     ),
     _function(
         "setup_account",
-        "Update the user's saved details: name, account size, risk or home currency.",
+        "Update this chat's account: size, start balance, risk or home currency. "
+        "Also the user's name.",
         {
             "user_name": {"type": "string"},
-            "account_size": {"type": "number"},
+            "account_size": {"type": "number", "description": "The balance now."},
+            "start_balance": {"type": "number", "description": "What the account started with."},
             "risk_percent": {"type": "number"},
             "home_currency": {"type": "string"},
         },
@@ -157,10 +177,17 @@ def _normalized_text(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def _shown_path(path: Path) -> Path:
+    """Shorten a path inside the project; the full path wraps badly in a chat."""
+    return path.relative_to(PROJECT_ROOT) if path.is_relative_to(PROJECT_ROOT) else path
+
+
 class ToolRunner:
     """Run tool requests, checking them against what the user has said."""
 
-    def __init__(self) -> None:
+    def __init__(self, account_id: str | None = None) -> None:
+        # Set by the app or command line. No tool takes an account, so the model can't pick one.
+        self.account_id = account_id
         self._user_text: list[str] = []
         self._user_numbers: set[float] = set()
         # Prices for the next plan. Emptied once a plan is saved or a trade is closed,
@@ -176,6 +203,37 @@ class ToolRunner:
         for match in _TIME_PATTERN.findall(text):
             hours, minutes = match.split(":")
             self._user_times.add(f"{int(hours):02d}:{minutes}")
+
+    def account(self) -> dict | None:
+        """Return the account this chat works on, and stay on it from then on."""
+        account = accounts.retrieve_active_account(self.account_id)
+        if account is not None:
+            self.account_id = account["account_key"]
+        return account
+
+    def _required_account(self) -> dict:
+        account = accounts.validate_account(self.account_id)
+        self.account_id = account["account_key"]
+        return account
+
+    def forget_stated(self) -> None:
+        """Forget stated figures, when the chat moves to another account."""
+        self.restore_stated({})
+
+    def stated(self) -> dict:
+        """Return what the user has stated, in a form that can be saved with a chat."""
+        return {
+            "text": self._user_text,
+            "numbers": sorted(self._user_numbers),
+            "plan_numbers": sorted(self._plan_numbers),
+            "times": sorted(self._user_times),
+        }
+
+    def restore_stated(self, stated: dict) -> None:
+        self._user_text = [str(text) for text in stated.get("text", [])]
+        self._user_numbers = set(stated.get("numbers", []))
+        self._plan_numbers = set(stated.get("plan_numbers", []))
+        self._user_times = set(stated.get("times", []))
 
     def _stated_number(self, name: str, value):
         """Return a number the user stated; refuse anything the model made up."""
@@ -243,12 +301,18 @@ class ToolRunner:
         return json.dumps(result, ensure_ascii=False)
 
     def _tool_get_status(self) -> dict:
-        account = accounts.retrieve_active_account()
+        account = self.account()
         home = account["account_currency"] if account else None
+        key = account["account_key"] if account else None
         return {
             "account": account
             and {
+                "account": accounts.display_name(account),
+                "paper_or_live": account["kind"],
+                "margin_cap_percent": account["max_margin_fraction"] * 100,
                 "account_size": account["account_size"],
+                "start_balance": account["start_balance"],
+                "earned_or_lost_since_start": accounts.change_since_start(account),
                 "risk_percent": account["risk_fraction"] * 100,
                 "home_currency": home,
                 "name": account["user_name"],
@@ -269,11 +333,14 @@ class ToolRunner:
                 {
                     "trade_id": journal["trade_id"],
                     "symbol": journal["instrument"]["symbol"],
-                    "direction": journal["plan"]["direction"],
-                    "strategy": journal["plan"]["strategy"],
+                    "direction": journal["plan"].get("direction"),
+                    "strategy": journal["plan"].get("strategy"),
                 }
-                for journal in journals.planned_journals()
+                for journal in (journals.planned_journals(key) if key else [])
             ],
+            "closed_trades": (
+                len(analysis.load_journal_data().for_account(key).trades) if key else 0
+            ),
         }
 
     def _tool_plan_trade(
@@ -282,7 +349,7 @@ class ToolRunner:
         entry = self._stated_plan_price("entry", entry)
         stop = self._stated_plan_price("stop", stop)
         target = self._stated_plan_price("target", target)
-        account = prompts.remind_if_account_is_old(accounts.validate_account())
+        account = prompts.remind_if_account_is_old(self._required_account())
         try:
             instrument = instruments.get_instrument(symbol)
         except instruments.InstrumentNotFoundError as error:
@@ -299,7 +366,7 @@ class ToolRunner:
             instrument,
             {"entry": entry, "stop": stop, "target": target, "quote_to_account_rate": rate},
         )
-        print(f"\n{summary}\n")
+        console.show(f"\n### {accounts.display_name(account)}\n{summary}\n")
 
         result = {
             "shown_to_user": True,
@@ -308,16 +375,34 @@ class ToolRunner:
             "warning": data["warning"],
             "journal": None,
         }
-        if what_if is True or data["contracts"] < 1:
+        if data["contracts"] < 1:
             return result
-        if not prompts.confirm("Create the journal for this plan?"):
+        saving = what_if is not True
+        said = self._user_text[-1] if self._user_text else ""
+        if saving:
+            strategy = rule_book.plan_strategy(account, said, strategy)
+        elif strategy and rules.plain(strategy) not in rules.plain(said):
+            strategy = None  # a what-if is only judged on a strategy the user named
+        answers, asks = rule_book.check_plan(account, data, strategy, saving=saving)
+        if not saving:
+            return result
+        if asks:
+            agreed = rule_book.confirm_break(asks, account)
+        else:
+            agreed = prompts.confirm_for_account(
+                f"Create the journal for this plan in {accounts.display_name(account)}?", account
+            )
+        if not agreed:
             result["declined"] = "The user chose not to create a journal."
             return result
-        path = journals.create_journal(data, strategy=strategy)
-        print(f"Journal created: {path}")
+        self._required_account()  # it may have been archived while the question waited
+        path = journals.create_journal(
+            data, strategy=strategy, account=account, rule_answers=answers
+        )
+        console.show(f"Journal created: {_shown_path(path)}")
         self._plan_numbers.clear()
         result["journal"] = path.name
-        result["trade_id"] = path.name[:11]
+        result["trade_id"] = journals.read_journal(path)["trade_id"]
         return result
 
     def _tool_close_trade(
@@ -331,8 +416,9 @@ class ToolRunner:
         realised_pnl=None,
         notes=None,
     ) -> dict:
+        account = self._required_account()
         if not trade_id:
-            planned = journals.planned_journals()
+            planned = journals.planned_journals(account["account_key"])
             if len(planned) != 1:
                 return {
                     "error": "Ask the user which trade to close.",
@@ -340,6 +426,7 @@ class ToolRunner:
                 }
             trade_id = planned[0]["trade_id"]
         journal = journals.load_journal(trade_id)
+        journals.require_account(journal, account["account_key"])
         date = journal["metadata"]["date"]
         opening_price = self._stated_number("opening_price", opening_price)
         closing_price = self._stated_number("closing_price", closing_price)
@@ -354,25 +441,29 @@ class ToolRunner:
         cleaned_notes = self._stated_notes(notes)
 
         currency = journal["instrument"]["account_currency"]
-        print(
-            f"\nClosing {trade_id} ({journal['instrument']['symbol']} "
+        console.show(
+            f"\nClosing {trade_id} in {accounts.display_name(account)} ({journal['instrument']['symbol']} "
             f"{journal['plan']['direction']}):\n"
             f"  Opened {opened_at:%H:%M} UTC at {opening_price}\n"
             f"  Closed {closed_at:%H:%M} UTC at {closing_price}\n"
             f"  Contracts: {contracts}"
         )
         if realised_pnl is not None:
-            print(f"  Platform P&L: {realised_pnl:.2f} {currency}")
+            console.show(f"  Platform P&L: {realised_pnl:.2f} {currency}")
         for note in cleaned_notes:
-            print(f"  - {note}")
+            console.show(f"  - {note}")
         if not cleaned_notes:
             cleaned_notes = prompts.ask_bullets("Final thoughts")
         rate = None
         if realised_pnl is None:
             rate = prompts.resolve_rate(journal["instrument"]["quote_currency"], currency)
-        if not prompts.confirm("Save this to the journal?"):
+        rule_answers = rule_book.ask_at_close(account, journal)
+        if not prompts.confirm_for_account(
+            f"Save this to the journal for {accounts.display_name(account)}?", account
+        ):
             return {"declined": "The user chose not to save this. Ask what to change."}
 
+        self._required_account()
         closed = journals.close_journal(
             trade_id,
             actual_entry=opening_price,
@@ -383,19 +474,23 @@ class ToolRunner:
             trader_notes=cleaned_notes,
             quote_to_account_rate=rate,
             realised_pnl=realised_pnl,
+            rule_answers=rule_answers,
         )
         self._plan_numbers.clear()
         outcome = closed["result"]
         source = "from your platform" if realised_pnl is not None else "calculated, estimate"
-        print(
+        console.show(
             f"Trade closed: {outcome['outcome']} | net {outcome['net_pnl']:.2f} "
             f"{currency} ({source})"
         )
+        rule_book.show_after_close(account, closed)
+        prompts.offer_balance_update(account["account_key"], closed)
         return {"shown_to_user": True, "trade_id": trade_id, "outcome": outcome["outcome"]}
 
     def _tool_mark_not_taken(self, trade_id=None, reason=None) -> dict:
+        account = self._required_account()
         if not trade_id:
-            planned = journals.planned_journals()
+            planned = journals.planned_journals(account["account_key"])
             if len(planned) != 1:
                 return {
                     "error": "Ask the user which trade they mean."
@@ -405,46 +500,106 @@ class ToolRunner:
                 }
             trade_id = planned[0]["trade_id"]
         journal = journals.load_journal(trade_id)
+        journals.require_account(journal, account["account_key"])
         notes = self._stated_notes([reason] if reason else [])
-        print(
+        console.show(
             f"\nPlan {trade_id}: {journal['instrument']['symbol']} "
             f"{journal['plan']['direction']}, {journal['plan']['strategy'] or 'no strategy given'}"
         )
-        if not prompts.confirm("Mark this plan as not taken?"):
+        if not prompts.confirm_for_account(
+            f"Mark this plan as not taken in {accounts.display_name(account)}?", account
+        ):
             return {"declined": "The user chose not to change it."}
+        self._required_account()
         journals.mark_not_taken(trade_id, notes[0] if notes else None)
-        print(f"Plan {trade_id} marked as not taken.")
+        console.show(f"Plan {trade_id} marked as not taken.")
         return {"shown_to_user": True, "not_taken": trade_id}
 
     def _tool_show_performance(self, period=None) -> dict:
-        account = accounts.retrieve_active_account()
+        # The period comes from the user's latest message: a model added "last 30 days"
+        # to "full analysis please", which silently left trades out.
+        period = self._user_text[-1] if self._user_text else period
+        account = self._required_account()
         report, count = analysis.build_report(
-            analysis.load_journal_data(),
+            analysis.load_journal_data().for_account(account["account_key"]),
             analysis.period_from_text(period),
-            home_currency=account["account_currency"] if account else None,
+            home_currency=account["account_currency"],
+            account_name=accounts.display_name(account),
         )
-        print(f"\n{report}\n")
+        console.show(f"\n{report}\n")
         return {"shown_to_user": True, "report": True, "trades": count}
 
+    def _tool_list_trades(self, count=None) -> dict:
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            count = DEFAULT_TRADES_LISTED
+        account = self._required_account()
+        data = analysis.load_journal_data().for_account(account["account_key"])
+        latest = list(reversed(data.trades))[: min(count, MAX_TRADES_LISTED)]
+        rows = []
+        for trade in latest:
+            rows.append(
+                {
+                    "trade_id": trade.trade_id,
+                    "date": trade.day.isoformat(),
+                    "symbol": trade.symbol,
+                    "direction": trade.direction,
+                    "strategy": trade.strategy,
+                    "net_pnl": trade.net_pnl,
+                    "currency": trade.currency,
+                    "r_multiple": trade.r_multiple,
+                }
+            )
+        broken: dict[str, set[int]] = {}
+        if rows and (found := rules.list_rules(account, active=True)):
+            for item in rule_checks.check_history(found, data.records)[1]:
+                if item.state == rule_checks.BROKEN:
+                    broken.setdefault(item.trade.trade_id, set()).add(item.rule.rule_id)
+        if rows:
+            lines = [
+                f"{accounts.display_name(account)}: "
+                f"latest {len(rows)} of {len(data.trades)} closed trades:"
+            ]
+            for row in rows:
+                r = "" if row["r_multiple"] is None else f"  {row['r_multiple']:+.2f}R"
+                numbers = sorted(broken.get(row["trade_id"], ()))
+                flags = "  ✗ rule " + ", ".join(f"#{n}" for n in numbers) if numbers else ""
+                lines.append(
+                    f"  {row['trade_id']}  {row['symbol']}  {row['direction'] or '?':5}  "
+                    f"{row['net_pnl']:+.2f} {row['currency']}{r}{flags}"
+                )
+            console.show("\n" + "\n".join(lines) + "\n")
+        result = {"shown_to_user": True, "closed_trades": len(data.trades), "trades": rows}
+        if data.problems:
+            result["unreadable_journals"] = len(data.problems)
+        return result
+
     def _tool_get_journal(self, trade_id) -> dict:
-        return journals.load_journal(trade_id)
+        journal = journals.load_journal(trade_id)
+        journals.require_account(journal, self._required_account()["account_key"])
+        return journal
 
     def _tool_set_exchange_rate(self, currency, rate) -> dict:
         rate = self._stated_number("rate", rate)
-        account = accounts.validate_account()
+        account = self._required_account()
         saved = rates.save_rate(currency, account["account_currency"], rate)
-        print(
+        console.show(
             f"Saved 1 {saved['currency']} = {saved['home_per_unit']:g} "
             f"{saved['home_currency']}."
         )
         return {"saved": True}
 
     def _tool_setup_account(
-        self, account_size=None, risk_percent=None, home_currency=None, user_name=None
+        self,
+        account_size=None,
+        risk_percent=None,
+        home_currency=None,
+        user_name=None,
+        start_balance=None,
     ) -> dict:
         size = self._optional_stated_number("account_size", account_size)
         risk = self._optional_stated_number("risk_percent", risk_percent)
-        existing = accounts.retrieve_active_account()
+        start = self._optional_stated_number("start_balance", start_balance)
+        existing = self.account()
         if existing is None and (size is None or risk is None or not home_currency):
             return {
                 "error": "A new account needs its size, risk percent and home currency. "
@@ -452,27 +607,44 @@ class ToolRunner:
             }
         changes = {
             "Account size": size,
+            "Start balance": start,
             "Risk per trade": None if risk is None else f"{risk}%",
             "Home currency": home_currency and str(home_currency).upper(),
             "Name": user_name,
         }
-        print()
+        console.show()
+        if existing is not None:
+            console.show(f"### {accounts.display_name(existing)}")
         for label, value in changes.items():
             if value is not None:
-                print(f"  {label}: {value}")
-        if not prompts.confirm("Save this?"):
+                console.show(f"  {label}: {value}")
+        where = "" if existing is None else f" to {accounts.display_name(existing)}"
+        if not prompts.confirm_for_account(f"Save this{where}?", existing):
             return {"declined": "The user chose not to save this."}
         fraction = None if risk is None else risk / 100
         if existing is None:
-            accounts.create_account(
+            # Python asks these, so the model can never decide that an account is paper.
+            kind = prompts.ask_until_valid("Is it paper or live?", accounts.clean_kind)
+            margin = prompts.ask_with_default(
+                "Most of the account to use as margin, in percent",
+                prompts.parse_percent,
+                prompts.DEFAULT_MARGIN_PERCENT,
+            )
+            created = accounts.create_account(
+                kind=kind,
+                start_balance=size if start is None else start,
+                max_margin_fraction=margin,
                 account_size=size,
                 risk_fraction=fraction,
                 leverage=1,
                 account_currency=home_currency,
                 user_name=user_name,
             )
+            self.account_id = created["account_key"]
         else:
             accounts.update_account(
+                account_key=existing["account_key"],
+                start_balance=start,
                 account_size=size,
                 risk_fraction=fraction,
                 account_currency=home_currency,
@@ -480,8 +652,8 @@ class ToolRunner:
             )
             # Stating the account size counts as confirming it for the weekly reminder.
             if size is not None:
-                accounts.confirm_account()
-        print("Account saved.")
+                accounts.confirm_account(existing["account_key"])
+        console.show("Account saved.")
         return {"saved": True}
 
     def _tool_save_instrument(
@@ -496,7 +668,7 @@ class ToolRunner:
         slippage_ticks=0,
         exchange=None,
     ) -> dict:
-        account = accounts.validate_account()
+        account = self._required_account()
         contract_multiplier = self._stated_number("contract_multiplier", contract_multiplier)
         tick_size = self._stated_number("tick_size", tick_size)
         margin = self._stated_number("margin", margin)
@@ -505,13 +677,13 @@ class ToolRunner:
         if slippage_ticks:
             slippage_ticks = self._stated_number("slippage_ticks", slippage_ticks)
         home = account["account_currency"]
-        print(
+        console.show(
             f"\n{str(symbol).upper()}: {name}, priced in {str(quote_currency).upper()}\n"
             f"  Multiplier {contract_multiplier}, tick size {tick_size}\n"
             f"  Margin {margin} {home} per contract, commission {commission}, "
             f"slippage {slippage_ticks} ticks"
         )
-        if not prompts.confirm("Save this instrument?"):
+        if not prompts.confirm_for_account("Save this instrument?", account):
             return {"declined": "The user chose not to save this."}
         saved = instruments.save_futures_instrument(
             symbol=symbol,
@@ -525,5 +697,5 @@ class ToolRunner:
             slippage_ticks=slippage_ticks,
             exchange=exchange,
         )
-        print(f"Saved {saved['symbol']}.")
+        console.show(f"Saved {saved['symbol']}.")
         return {"saved": True}

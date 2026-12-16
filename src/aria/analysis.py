@@ -1,13 +1,14 @@
 """Performance statistics, calculated in Python from closed trade journals."""
 
-import calendar
-import json
-import re
+import math
 from collections import Counter, defaultdict
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 
 from aria import journal as journals
+from aria import periods
+from aria.periods import ALL_TIME, Period
+from aria.periods import last_days, last_month, month_period  # also used as analysis.last_days
 
 # Below this many trades, overall results are shown with a warning.
 MIN_RELIABLE_TRADES = 30
@@ -15,76 +16,11 @@ MIN_RELIABLE_TRADES = 30
 MIN_GROUP_TRADES = 5
 
 NO_STRATEGY = "No strategy given"
-_MONTHS = {name.lower(): number for number, name in enumerate(calendar.month_name) if name}
-
-
-@dataclass(frozen=True)
-class Period:
-    """An inclusive date range; ``None`` leaves that side open."""
-
-    label: str
-    start: date | None = None
-    end: date | None = None
-
-    def contains(self, day: date) -> bool:
-        return (self.start is None or day >= self.start) and (
-            self.end is None or day <= self.end
-        )
-
-
-ALL_TIME = Period("All trades")
-
-
-def month_period(year: int, month: int) -> Period:
-    if not 1 <= month <= 12:
-        raise ValueError("Month must be from 1 to 12.")
-    last_day = calendar.monthrange(year, month)[1]
-    return Period(
-        f"{calendar.month_name[month]} {year}",
-        date(year, month, 1),
-        date(year, month, last_day),
-    )
-
-
-def last_month(today: date) -> Period:
-    end_of_last_month = today.replace(day=1) - timedelta(days=1)
-    return month_period(end_of_last_month.year, end_of_last_month.month)
-
-
-def this_month(today: date) -> Period:
-    return Period(f"{calendar.month_name[today.month]} {today.year} so far", today.replace(day=1), today)
-
-
-def last_days(days: int, today: date) -> Period:
-    if days < 1:
-        raise ValueError("Number of days must be at least one.")
-    return Period(f"Last {days} days", today - timedelta(days=days - 1), today)
 
 
 def period_from_text(text: str | None, today: date | None = None) -> Period:
     """Find a time period in plain English; no period found means all trades."""
-    today = today or datetime.now(timezone.utc).date()
-    lowered = (text or "").lower()
-    if "last month" in lowered or "past month" in lowered:
-        return last_month(today)
-    if "this month" in lowered:
-        return this_month(today)
-    if "last week" in lowered or "past week" in lowered:
-        return last_days(7, today)
-    if "today" in lowered:
-        return Period("Today", today, today)
-    if match := re.search(r"\b(?:last|past) (\d+) days?\b", lowered):
-        return last_days(int(match.group(1)), today)
-    months = "|".join(_MONTHS)
-    if match := re.search(rf"\b({months})\b(?:\s+(\d{{4}}))?", lowered):
-        month = _MONTHS[match.group(1)]
-        if match.group(2):
-            year = int(match.group(2))
-        else:
-            # Without a year, use the most recent time that month started.
-            year = today.year if month <= today.month else today.year - 1
-        return month_period(year, month)
-    return ALL_TIME
+    return periods.find(text, today or datetime.now(timezone.utc).date())
 
 
 @dataclass(frozen=True)
@@ -100,10 +36,13 @@ class Trade:
     opened_at: datetime | None
     net_pnl: float
     r_multiple: float | None
+    account_id: str | None = None
+    direction: str | None = None
+    closed_at: datetime | None = None
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _r_multiple(journal: dict, net_pnl: float) -> float | None:
@@ -121,8 +60,7 @@ def _trade_from_journal(journal: dict) -> Trade:
     net_pnl = journal["result"]["net_pnl"]
     if not _is_number(net_pnl):
         raise ValueError("it has no net P&L")
-    opened_text = journal["execution"].get("opened_at")
-    opened_at = datetime.fromisoformat(opened_text) if opened_text else None
+    opened_at, closed_at = journals.trade_times(journal)
     day = opened_at.date() if opened_at else date.fromisoformat(journal["metadata"]["date"])
     strategy = " ".join(str(journal["plan"].get("strategy") or "").split()) or NO_STRATEGY
     return Trade(
@@ -135,30 +73,51 @@ def _trade_from_journal(journal: dict) -> Trade:
         opened_at=opened_at,
         net_pnl=net_pnl,
         r_multiple=_r_multiple(journal, net_pnl),
+        account_id=journals.account_id_of(journal),
+        direction=journal["plan"].get("direction"),
+        closed_at=closed_at,
     )
 
 
 @dataclass(frozen=True)
 class JournalData:
     trades: list[Trade]
-    status_days: list[tuple[str, date]]  # (status, date) of plans that aren't closed
+    status_days: list[tuple[str, date, str | None]]  # (status, date, account) of unclosed plans
     problems: list[str]
+    records: list[dict] = field(default_factory=list)  # every readable journal, for rules
+
+    def for_account(self, account_id: str | None) -> "JournalData":
+        """Return one account's records. ``None`` means those with no account."""
+        return JournalData(
+            [trade for trade in self.trades if trade.account_id == account_id],
+            [plan for plan in self.status_days if plan[2] == account_id],
+            self.problems,
+            [journal for journal in self.records if journals.account_id_of(journal) == account_id],
+        )
+
+    def unassigned(self, known: set[str]) -> int:
+        """Return how many readable journals belong to none of the known accounts."""
+        owners = [trade.account_id for trade in self.trades]
+        owners += [plan[2] for plan in self.status_days]
+        return sum(owner not in known for owner in owners)
 
 
 def load_journal_data() -> JournalData:
     """Read every journal, recording any that can't be used rather than guessing."""
-    trades, status_days, problems = [], [], []
+    trades, status_days, problems, records = [], [], [], []
     for path in journals.journal_paths():
         try:
-            journal = json.loads(path.read_text(encoding="utf-8"))
+            journal = journals.read_journal(path)
+            records.append(journal)
             status = journal["execution"]["status"]
             if status == journals.STATUS_CLOSED:
                 trades.append(_trade_from_journal(journal))
             else:
-                status_days.append((status, date.fromisoformat(journal["metadata"]["date"])))
-        except (ValueError, KeyError, TypeError, AttributeError) as error:
+                day = date.fromisoformat(journal["metadata"]["date"])
+                status_days.append((status, day, journals.account_id_of(journal)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             problems.append(f"{path.name}: {error}")
-    return JournalData(trades, status_days, problems)
+    return JournalData(trades, status_days, problems, records)
 
 
 @dataclass(frozen=True)
@@ -196,6 +155,25 @@ def summarize(trades: list[Trade]) -> Summary:
         expectancy=total / len(trades),
         r_trades=len(r_values),
         r_expectancy=sum(r_values) / len(r_values) if r_values else None,
+    )
+
+
+@dataclass(frozen=True)
+class Overview:
+    """The main figures for all closed trades in the home currency."""
+
+    summary: Summary | None
+    recent: list[float]  # net results, oldest first
+    other_currencies: int
+
+
+def overview(data: JournalData, home_currency: str, recent: int = 10) -> Overview:
+    trades = [trade for trade in data.trades if trade.currency == home_currency]
+    trades.sort(key=lambda trade: trade.trade_id)
+    return Overview(
+        summary=summarize(trades) if trades else None,
+        recent=[trade.net_pnl for trade in trades[-recent:]],
+        other_currencies=len(data.trades) - len(trades),
     )
 
 
@@ -242,7 +220,8 @@ def _highest_line(groups: list[tuple[str, Summary]], currency: str) -> str:
     name, summary = qualifying[0]
     return (
         f"Highest expectancy with at least {MIN_GROUP_TRADES} trades: {name} "
-        f"({_money(summary.expectancy, currency)} per trade over {summary.trades} trades)."
+        f"({_money(summary.expectancy, currency)} per trade over {summary.trades} trades). "
+        "That may be luck: /insights checks."
     )
 
 
@@ -251,14 +230,13 @@ def build_report(
     period: Period = ALL_TIME,
     *,
     home_currency: str | None = None,
-    account_type: str | None = None,
+    account_name: str | None = None,
 ) -> tuple[str, int]:
-    """Return a performance report and the number of trades it covers."""
+    """Return a performance report and the number of trades it covers.
+
+    ``data`` should already be one account's: see ``JournalData.for_account``.
+    """
     in_period = [trade for trade in data.trades if period.contains(trade.day)]
-    if account_type:
-        in_period = [
-            trade for trade in in_period if trade.account_type.lower() == account_type.lower()
-        ]
 
     currencies = Counter(trade.currency for trade in in_period)
     currency = home_currency if home_currency in currencies else None
@@ -266,7 +244,7 @@ def build_report(
         currency = currencies.most_common(1)[0][0]
     trades = [trade for trade in in_period if trade.currency == currency]
 
-    heading = period.label + (f", {account_type} trades only" if account_type else "")
+    heading = f"{account_name}, {period.label}" if account_name else period.label
     lines = [f"Performance: {heading}"]
     if not trades:
         lines.append("No closed trades in this period.")
@@ -306,15 +284,11 @@ def build_report(
                 f"Note: {_count(summary.trades, 'trade')} is a small sample, so treat these results as an "
                 f"early indication. {MIN_RELIABLE_TRADES} or more would be more reliable."
             )
-        types = Counter(trade.account_type for trade in trades)
-        if len(types) > 1:
-            mix = ", ".join(f"{count} {name}" for name, count in sorted(types.items()))
-            lines.append(f"Note: this mixes account types ({mix}).")
 
     other_currencies = len(in_period) - len(trades)
     if other_currencies:
         lines.append(f"Left out: {_count(other_currencies, 'trade')} in another currency.")
-    statuses = Counter(status for status, day in data.status_days if period.contains(day))
+    statuses = Counter(status for status, day, _ in data.status_days if period.contains(day))
     if statuses:
         left_out = ", ".join(f"{count} {name.replace('_', ' ')}" for name, count in sorted(statuses.items()))
         lines.append(f"Plans not counted: {left_out}.")

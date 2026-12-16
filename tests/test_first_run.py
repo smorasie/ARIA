@@ -48,6 +48,8 @@ def _account(**overrides):
         leverage=1,
         account_currency="GBP",
         user_name="Sam",
+        kind="paper",
+        max_margin_fraction=0.5,
     )
     values.update(overrides)
     return accounts.create_account(**values)
@@ -70,7 +72,7 @@ class EchoModel:
 
 
 def test_first_run_asks_for_everything_then_chat_opens(workspace, answers, capsys):
-    answers("Sam", "gbp", "10000", "1", "exit")
+    answers("Sam", "paper", "gbp", "10000", "1", "", "exit")
 
     assert cli.main([]) == 0
 
@@ -85,7 +87,7 @@ def test_first_run_asks_for_everything_then_chat_opens(workspace, answers, capsy
 
 
 def test_first_run_asks_again_after_bad_answers(workspace, answers, capsys):
-    answers("", "Sam", "pounds", "GBP", "abc", "-5", "10000", "0", "150", "1%", "exit")
+    answers("", "Sam", "paper", "pounds", "GBP", "abc", "-5", "10000", "0", "150", "1%", "", "exit")
 
     assert cli.main([]) == 0
 

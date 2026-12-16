@@ -3,7 +3,8 @@
   "metadata": {
     "date": "2026-01-05",
     "session": "Example morning session",
-    "account_type": "paper"
+    "account_id": "acct-00000000",
+    "account_type": "paper-main"
   },
   "instrument": {
     "symbol": "TEST",

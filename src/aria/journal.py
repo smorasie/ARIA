@@ -1,17 +1,23 @@
 """Trade journal files: one JSON file per trade, named YYMMDD-HHMM-{symbol}.json.
 
+If that minute's ID is taken, the next plan gets YYMMDD-HHMM.2, then .3 and so on, so
+an ID means one trade across every account. ``metadata.account_id`` names the account.
+
 A journal is created as ``planned`` when a position is sized. It becomes ``closed``
 when the trade's results are recorded, or ``not_taken`` if the user decides against
 the trade. All times are UTC.
 """
 
+import fcntl
 import json
 import math
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from aria.account_repository import slug as account_slug
 from aria.paths import DATA_DIR
 
 JOURNAL_DIR = DATA_DIR
@@ -20,8 +26,13 @@ STATUS_PLANNED = "planned"
 STATUS_CLOSED = "closed"
 STATUS_NOT_TAKEN = "not_taken"
 
-_TRADE_ID_PATTERN = re.compile(r"\d{6}-\d{4}")
-_JOURNAL_GLOB = "[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-*.json"
+TRADE_ID = r"\d{6}-\d{4}(?:\.\d{1,3})?"
+_TRADE_ID_PATTERN = re.compile(TRADE_ID)
+# Older journals recorded times under other names and in a few layouts, all in UTC.
+_OPENED_FIELDS = ("opened_at", "entry_time_utc", "entry_time")
+_CLOSED_FIELDS = ("closed_at", "exit_time_utc", "exit_time", "actual_exit_time")
+_FULL_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*")
+_FILE_NAME_PATTERN = re.compile(rf"{TRADE_ID}-.+\.json")
 
 
 class JournalExistsError(RuntimeError):
@@ -33,7 +44,7 @@ class JournalNotFoundError(LookupError):
 
 
 class JournalStateError(RuntimeError):
-    """Raised when a journal cannot make the requested status change."""
+    """Raised when a journal's state prevents an operation."""
 
 
 def _calculation_section(data: dict) -> dict:
@@ -91,20 +102,23 @@ def build_planned_journal(
     now: datetime,
     strategy: str | None = None,
     session: str | None = None,
-    account_type: str = "paper",
+    account: dict | None = None,
+    trade_id: str | None = None,
     market_context: dict | None = None,
     analysis: dict | None = None,
+    rule_answers: list[dict] | None = None,
 ) -> dict:
     """Build a planned journal from ``futures_entry`` output."""
     contracts = data["contracts"]
     context = market_context or {}
     notes = analysis or {}
-    return {
-        "trade_id": now.strftime("%y%m%d-%H%M"),
+    journal = {
+        "trade_id": trade_id or now.strftime("%y%m%d-%H%M"),
         "metadata": {
             "date": now.strftime("%Y-%m-%d"),
             "session": session,
-            "account_type": account_type,
+            "account_id": account["account_key"] if account else None,
+            "account_type": account_slug(account) if account else None,
         },
         "instrument": {
             "symbol": data["instrument"],
@@ -192,17 +206,80 @@ def build_planned_journal(
         },
         "calculation": _calculation_section(data),
     }
+    if rule_answers:
+        journal["plan"]["rule_answers"] = list(rule_answers)
+    return journal
 
 
-def _dump(journal: dict) -> str:
+def dump(journal: dict) -> str:
     return json.dumps(journal, indent=2, ensure_ascii=False) + "\n"
+
+
+@contextmanager
+def write_lock():
+    """Serialize journal writes across chats and CLI processes."""
+    try:
+        directory = os.open(JOURNAL_DIR, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        raise JournalNotFoundError("No journal directory found.") from None
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(directory)
 
 
 def _replace_file(path: Path, journal: dict) -> None:
     """Replace a file in one step so a crash cannot leave a half-written journal."""
     temporary_path = path.with_name(f".{path.name}.tmp")
-    temporary_path.write_text(_dump(journal), encoding="utf-8")
+    temporary_path.write_text(dump(journal), encoding="utf-8")
     os.replace(temporary_path, path)
+
+
+def account_id_of(journal: dict) -> str | None:
+    metadata = journal.get("metadata")
+    return metadata.get("account_id") if isinstance(metadata, dict) else None
+
+
+def require_account(journal: dict, account_id: str) -> None:
+    """Refuse a journal that isn't this account's."""
+    owner = account_id_of(journal)
+    if owner == account_id:
+        return
+    if not owner:
+        raise JournalStateError(
+            f"Trade {journal['trade_id']} has no account yet. Assign it first: "
+            "F3 in the app, or aria account assign."
+        )
+    raise JournalStateError(f"Trade {journal['trade_id']} belongs to another account.")
+
+
+def _account_id_in(path: Path) -> str | None:
+    try:
+        return account_id_of(read_journal(path))
+    except (OSError, ValueError):
+        return None
+
+
+def read_journal(path: Path) -> dict:
+    """Read one file, raising ``ValueError`` if it isn't a usable journal."""
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(journal, dict):
+        raise ValueError("it is not a journal")
+    trade_id = journal.get("trade_id")
+    if not isinstance(trade_id, str):
+        raise ValueError("it has no trade_id")
+    if not path.name.startswith(f"{trade_id}-"):
+        raise ValueError(f"trade_id {trade_id} does not match the file name")
+    for section in ("metadata", "instrument", "plan", "execution"):
+        if not isinstance(journal.get(section), dict):
+            raise ValueError(f"its {section} section is missing")
+    for field in ("account_id", "account_type"):
+        if not isinstance(journal["metadata"].get(field), str | None):
+            raise ValueError(f"its {field} must be text")
+    if not isinstance(journal["instrument"].get("symbol"), str):
+        raise ValueError("it has no instrument symbol")
+    return journal
 
 
 def create_journal(data: dict, *, now: datetime | None = None, **details) -> Path:
@@ -212,12 +289,24 @@ def create_journal(data: dict, *, now: datetime | None = None, **details) -> Pat
     now = now or datetime.now(timezone.utc)
     journal = build_planned_journal(data, now=now, **details)
     symbol = journal["instrument"]["symbol"].lower()
-    path = Path(JOURNAL_DIR) / f"{journal['trade_id']}-{symbol}.json"
+    folder = Path(JOURNAL_DIR)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     try:
-        with path.open("x", encoding="utf-8") as file:
-            file.write(_dump(journal))
+        with write_lock():
+            base, number = journal["trade_id"], 1
+            while taken := list(folder.glob(f"{journal['trade_id']}-*.json")):
+                # The same account planning the same symbol in the same minute is a repeat.
+                for other in taken:
+                    if other.name == f"{journal['trade_id']}-{symbol}.json" and (
+                        _account_id_in(other) == journal["metadata"]["account_id"]
+                    ):
+                        raise JournalExistsError(f"{other.name} already exists.")
+                number += 1
+                journal["trade_id"] = f"{base}.{number}"
+            path = folder / f"{journal['trade_id']}-{symbol}.json"
+            with path.open("x", encoding="utf-8") as file:
+                file.write(dump(journal))
     except FileExistsError:
         raise JournalExistsError(f"{path.name} already exists.") from None
     return path
@@ -236,21 +325,72 @@ def journal_path(trade_id: str) -> Path:
     return matches[0]
 
 
+def read_moment(value) -> datetime | None:
+    """Read a full date and time as UTC, or ``None``."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().removesuffix(" UTC")
+    if not _FULL_TIME.fullmatch(text):
+        return None
+    try:
+        found = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if found.tzinfo is None:
+        return found.replace(tzinfo=timezone.utc)
+    return found.astimezone(timezone.utc)
+
+
+def trade_times(journal: dict) -> tuple[datetime | None, datetime | None]:
+    """Return when a trade opened and closed. Times that contradict are not used."""
+    execution = journal.get("execution")
+    if not isinstance(execution, dict):
+        return None, None
+
+    def first(fields: tuple[str, ...]) -> datetime | None:
+        return next((found for name in fields if (found := read_moment(execution.get(name)))), None)
+
+    opened, closed = first(_OPENED_FIELDS), first(_CLOSED_FIELDS)
+    if opened and closed and closed < opened:
+        return None, None
+    return opened, closed
+
+
+def id_in_name(file_name: str) -> str | None:
+    """Return the trade ID a journal's file name starts with, if it is a journal's name."""
+    if not _FILE_NAME_PATTERN.fullmatch(file_name):
+        return None
+    found = re.match(rf"({TRADE_ID})-", file_name)
+    return found[1] if found else None
+
+
 def load_journal(trade_id: str) -> dict:
-    return json.loads(journal_path(trade_id).read_text(encoding="utf-8"))
+    return read_journal(journal_path(trade_id))
 
 
 def journal_paths() -> list[Path]:
     """Return every journal file, oldest first. Subfolders are not included."""
-    return sorted(Path(JOURNAL_DIR).glob(_JOURNAL_GLOB))
+    return sorted(
+        path
+        for path in Path(JOURNAL_DIR).glob("*.json")
+        if _FILE_NAME_PATTERN.fullmatch(path.name)
+    )
 
 
-def planned_journals() -> list[dict]:
-    """Return journals still waiting to be closed, oldest first."""
+def planned_journals(account_id: str | None = None) -> list[dict]:
+    """Return journals waiting to be closed, oldest first; for one account if given.
+
+    A file that can't be read is skipped here: the loading screen and reports name it.
+    """
     journals = []
     for path in journal_paths():
-        journal = json.loads(path.read_text(encoding="utf-8"))
-        if journal.get("execution", {}).get("status") == STATUS_PLANNED:
+        try:
+            journal = read_journal(path)
+        except (OSError, ValueError):
+            continue  # Unreadable, or another chat or CLI process deleted the plan.
+        if journal["execution"].get("status") != STATUS_PLANNED:
+            continue
+        if account_id is None or account_id_of(journal) == account_id:
             journals.append(journal)
     return journals
 
@@ -280,6 +420,7 @@ def _require_positive(name: str, value) -> None:
         raise ValueError(f"{name} must be a finite number greater than zero.")
 
 
+@write_lock()
 def close_journal(
     trade_id: str,
     *,
@@ -292,6 +433,7 @@ def close_journal(
     followed_plan: bool | None = None,
     quote_to_account_rate=None,
     realised_pnl=None,
+    rule_answers: list[dict] | None = None,
 ) -> dict:
     """Record a closed trade and return the updated journal.
 
@@ -370,11 +512,14 @@ def close_journal(
     )
     journal["review"]["followed_plan"] = followed_plan
     journal["review"]["trader_notes"] = list(trader_notes or [])
+    if rule_answers:
+        journal["review"]["rule_answers"] = list(rule_answers)
 
     _replace_file(path, journal)
     return journal
 
 
+@write_lock()
 def mark_not_taken(trade_id: str, note: str | None = None) -> dict:
     """Record that a planned trade was not opened, so results leave it out."""
     path = journal_path(trade_id)
@@ -389,3 +534,21 @@ def mark_not_taken(trade_id: str, note: str | None = None) -> dict:
         journal["review"]["trader_notes"].append(note.strip())
     _replace_file(path, journal)
     return journal
+
+
+def require_deletable_journal(trade_id: str, journal: dict) -> None:
+    """Only journals listed under Open Plans can be deleted."""
+    status = journal["execution"]["status"]
+    if status != STATUS_PLANNED:
+        raise JournalStateError(f"Trade {trade_id} is '{status}'. Only open plans can be deleted.")
+
+
+@write_lock()
+def delete_journal(trade_id: str, *, confirmed_journal: dict) -> None:
+    """Permanently remove the open plan the user confirmed."""
+    path = journal_path(trade_id)
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    require_deletable_journal(trade_id, journal)
+    if journal != confirmed_journal:
+        raise JournalStateError(f"Trade {trade_id} changed. Review it again before deleting.")
+    path.unlink()

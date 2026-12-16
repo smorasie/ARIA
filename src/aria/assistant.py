@@ -5,17 +5,25 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import datetime, timezone
+from time import monotonic
+from typing import Literal
 
 from aria import account_repository as accounts
+from aria import account_scope, console, dashboard, insight_questions, insight_report, periods
 from aria import journal as journals
+from aria import prompts, rule_book, rule_text
 from aria.tools import TOOL_SCHEMAS, ToolRunner
 
 # Only ever the Ollama service on this machine, so conversations stay local.
 OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "qwen3:8b"
 MAX_TOOL_ROUNDS = 6
+# Older messages stay in the chat but are not sent, so long chats still fit the model.
+MAX_CONTEXT_MESSAGES = 24
 REQUEST_TIMEOUT_SECONDS = 300
+Activity = Literal["thinking", "token", "error", "success"]
 
 SYSTEM_PROMPT = """You are ARIA, a friendly trading journal and analysis assistant. \
 You talk with the user in plain, natural English, like a colleague. Keep replies short.
@@ -33,8 +41,14 @@ plain English.
 repeat or recalculate them; add a brief comment at most.
 - If a tool returns an error, explain it simply or ask for what is needed.
 - Never work out statistics yourself. Use show_performance.
+- For past or closed trades, use list_trades, then get_journal for one trade's \
+details. get_status only lists plans that are still waiting to be closed.
 - If a journal field is empty or null, say it was not recorded. Never fill the gap.
+- Never judge how well the user is doing, or which account, strategy, time or instrument is best. Say to type /insights for that.
 - For general conversation, just reply normally. Do not use a tool.
+- Each chat works on one account, named below. You cannot change it or act on another \
+account. Never guess whether an account is paper or live: it is stated below.
+- The app saves and checks trading rules itself, and you can't. If asked, say to type "add a rule" or "show my rules".
 
 Using tools:
 - Read the whole message carefully. If it already contains the details a tool needs, \
@@ -75,18 +89,32 @@ These examples are only to show the format. Use the user's real details.
 The current UTC time is {now}."""
 
 
-def _system_prompt() -> str:
-    account = accounts.retrieve_active_account()
-    profile = "No account is set up yet."
+def _system_prompt(topic: str | None = None, account: dict | None = None) -> str:
+    profile = "No account is chosen for this chat."
     if account is not None:
+        others = [
+            accounts.display_name(other)
+            for other in accounts.list_accounts()
+            if other["account_key"] != account["account_key"]
+        ]
         name = account.get("user_name") or "not given"
         profile = (
+            f"This chat's account is {accounts.display_name(account)}, a {account['kind']} "
+            f"account. Other accounts, not used in this chat: {', '.join(others) or 'none'}. "
             "You already know this about the user, so never ask for it again unless they "
             f"want to change it. The user's name: {name} (your own name is ARIA). "
             f"Their home currency: {account['account_currency']}. "
             f"Their account size: {account['account_size']}. "
+            f"Start balance: {account['start_balance'] or 'not set'}; "
+            f"since then: {accounts.change_text(account)}. "
             f"Their risk per trade: {account['risk_fraction'] * 100:g}%. "
+            f"Their margin cap: {account['max_margin_fraction'] * 100:g}%. "
             "If they say any of these changed, use setup_account."
+        )
+    if topic:
+        profile += (
+            f' The user named this chat "{topic}", so assume that is the subject unless '
+            "they say otherwise."
         )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     return SYSTEM_PROMPT.format(now=now, profile=profile)
@@ -148,6 +176,18 @@ _SIZE_UPDATE = re.compile(
     r"[£$€]?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\s*[kK%])",
     re.IGNORECASE,
 )
+_START_WORDS = re.compile(
+    r"\b(?:start(?:ing)?|opening|initial) (?:account )?(?:balance|size|capital)\b"
+    r"|\b(?:account|balance) (?:started|began)\b",
+    re.IGNORECASE,
+)
+_START_UPDATE = re.compile(
+    r"(?:\b(?:start(?:ing)?|opening|initial) (?:account )?(?:balance|size|capital)"
+    r"|\b(?:account|balance) (?:started|began))"
+    r"(?: is| was| now| at| with| of| to| =|:| =)*\s*"
+    r"[£$€]?(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\s*[kK%])",
+    re.IGNORECASE,
+)
 _MOVED_MONEY_UPDATE = re.compile(
     r"\b(?:withdr[ae]w\w*|deposit\w*|took out|paid in|topped up|cashed out)\b.*?"
     r"\b(?:sitting at|now at|left with|down to|up to|back to|leaves me with|i have)\s*"
@@ -175,7 +215,11 @@ def saved_details_update(text: str) -> dict:
     if stripped.endswith("?") or _QUESTION_START.match(stripped):
         return {}
     update = {}
-    if match := _SIZE_UPDATE.search(stripped) or _MOVED_MONEY_UPDATE.search(stripped):
+    if _START_WORDS.search(stripped):
+        # "Start balance is 5000" must never overwrite the balance the account has now.
+        if match := _START_UPDATE.search(stripped):
+            update["start_balance"] = match.group(1).replace(",", "")
+    elif match := _SIZE_UPDATE.search(stripped) or _MOVED_MONEY_UPDATE.search(stripped):
         update["account_size"] = match.group(1).replace(",", "")
     if match := _RISK_UPDATE.search(stripped):
         update["risk_percent"] = match.group(1)
@@ -190,26 +234,94 @@ _NOT_TAKEN_PATTERN = re.compile(
     r"\b(?:didn'?t|did not|won'?t|will not|not going to|decided not to|chose not to) "
     r"(?:take|open|enter|place)\b"
     r"|\bnot taking (?:it|that|this)\b"
-    r"|\b(?:skipped|passed on)\b.*(?:\b(?:trade|plan|it|that|this)\b|\b\d{6}-\d{4}\b)",
+    r"|\b(?:skipped|passed on)\b.*(?:\b(?:trade|plan|it|that|this)\b|\b\d{6}-\d{4}(?:\.\d{1,3})?\b)",
     re.IGNORECASE | re.DOTALL,
 )
 _REPORT_PATTERN = re.compile(
-    r"\b(?:expectancy|win ?rate|performance|stats|statistics|how am i doing|how did i do"
+    r"\b(?:expectancy|win ?rate|performance|stats|statistics|how did i do"
+    r"|how(?: am i| i'?m| i’m| i am|'?s i| do you think i'?m) doing|(?:brief|quick|short) analysis"
     r"|how have i (?:done|been doing)|best strategy|works? best|best time|worked best)\b"
-    r"|\bwhat(?:'s| is| was)\b.*\b(?:p&l|pnl|profit)\b",
+    r"|\bwhat(?:'s| is| was)\b.*\b(?:p&l|pnl|profit)\b"
+    r"|\banaly[sz](?:e|ing|r|er|is)\b[^.!?\n]*\b(?:trades|results|account)\b"
+    r"|\b(?:full|complete) analysis\b"
+    r"|\bhow many (?:closed |losing |winning )?trades\b",
     re.IGNORECASE | re.DOTALL,
 )
-_TRADE_ID_PATTERN = re.compile(r"\b\d{6}-\d{4}\b")
-_SAVE_CLAIM_PATTERN = re.compile(
-    r"\b(?:saved|updated|recorded|logged|remembered|i'?ve (?:set|changed|noted)"
-    r"|i have (?:set|changed|noted)|your new (?:account|balance|risk|size|home|name)"
-    r"|your (?:account|balance|risk|home|name)\b[^.!?\n]*\bis now)\b",
+_TRADE_ID_PATTERN = re.compile(rf"\b{journals.TRADE_ID}\b")
+_DELETE_JOURNAL_COMMAND = re.compile(
+    r"(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:delete|remove)\s+"
+    r"(?:(?:the|my|this)\s+)?(?:(?:open|planned)\s+)?(?:journal|plan)"
+    rf"(?:\s+({journals.TRADE_ID}))?(?:\s+please)?[.!?]?",
     re.IGNORECASE,
+)
+_DONE = r"(?:saved|updated|recorded|logged|remembered|stored)"
+_OWN_DETAILS = (
+    r"(?:account|balance|risk|margin|trade|journal|plan|name|currency|rate|rule|note|notes"
+    r"|size|details|profile|settings?|instrument|change|changes|everything|that|this|it)"
+)
+# The words of a claim that something was saved. Only saying what is saved, as in
+# "you have one instrument saved", is not a claim.
+_SAVE_CLAIM_PATTERN = re.compile(
+    r"\bi(?:'?ve| have)?(?: now| just| successfully| also)*"
+    rf" (?:{_DONE}|set|changed|noted|adjusted)\b"
+    r"|^\W*(?:(?:all|done|ok|okay|got it|great|perfect|sure|successfully|now|and)[,!:]? )*"
+    rf"{_DONE}\b(?!:| (?:instruments?|exchange|rates?|rules?|trades?|results|figures|data)\b)"
+    rf"|\b{_OWN_DETAILS}(?: [\w·.-]+){{0,3}}?(?:'s| is| are| was| were| has been| have been)"
+    rf"(?: now| all| successfully| been)* {_DONE}\b"
+    r"|\b(?:has|have) (?:now |successfully )?been (?:now |successfully )?(?:saved|updated|stored)\b"
+    rf"|\b(?:successfully|(?:is|are) now|'s now) {_DONE}\b"
+    rf"|\b{_DONE} (?:successfully\b|for you\b|it\b|that for\b|your (?:account|balance|risk|trade)\b)"
+    r"|\byour new (?:account|balance|risk|size|home|name)\b"
+    r"|\byour (?:account|balance|risk|home|name)\b[^!?\n]*?\bis now\b",
+    re.IGNORECASE,
+)
+_NOT_A_CLAIM = re.compile(
+    r"\b(?:no|not|never|nothing|none|if|once|unless|whether|until|will be)\b|n't\b"
+    r"|^\W*(?:would|should|shall|do|did|does|can|could|is|are|was|has|have|which|what)\b",
+    re.IGNORECASE,
+)
+CHOOSE_ACCOUNT = (
+    "This chat has no account yet, so I haven't done anything. Choose one with F3 in the "
+    "app, or start with: aria chat --plain --account NAME"
 )
 NOT_SAVED_NOTE = (
     "(Please note: nothing was saved just now. To change your account size, you can say "
     "something like \"my account is 8500 now\".)"
 )
+_CHANGE_CLAIM_PATTERN = re.compile(
+    r"\b(?:i'?ve|i have|i|successfully|has been|have been|been) "
+    r"(?:reset|removed|deleted|erased|archived|restored|cleared|wiped)\b",
+    re.IGNORECASE,
+)
+_RULE_CLAIM_PATTERN = re.compile(
+    r"\bi(?:'ll| will) (?:warn|alert|remind|stop|limit|restrict) you\b"
+    r"|\bi(?:'ll| will) (?:keep (?:track|an eye|watch|you (?:to|at|under|within))|monitor|watch"
+    r"|make sure you|keep (?:that|this) in mind|be (?:as )?strict)\b"
+    r"|\brule (?:is|has been|was) (?:now )?(?:added|set|created|saved|active|in place)\b"
+    r"|\bi(?:'ve| have) (?:added|created|set(?: up)?) (?:a |the |that |your |this )?(?:new )?rule\b",
+    re.IGNORECASE,
+)
+NO_RULE_NOTE = (
+    "(Please note: no rule was saved just now. To make one, type something like "
+    '"add a rule: max 3 trades a day".)'
+)
+UNKNOWN_ACTION = (
+    "I can't do that from chat, so nothing was done. For trading rules, type "
+    '"add a rule" or "show my rules".'
+)
+NOT_CHANGED_NOTE = (
+    "(Please note: nothing was changed just now. I can't reset, remove or erase anything "
+    "by saying so.)"
+)
+_SLASH_COMMAND = re.compile(r"/[a-z]+(?:\s.*)?", re.IGNORECASE)
+ACCOUNT_COMMANDS = ("/accounts", "/archive", "/restore", "/reset")
+ADMIN_REPLY = (
+    "I can't do that from chat, so nothing was changed. You can do it yourself: press F3, "
+    "or type /archive, /restore or /reset on its own in the app. In a terminal use: "
+    "aria account archive, restore, restore-journals or reset."
+)
+UNKNOWN_COMMAND = "I don't know that command, so nothing was changed."
+_UNKNOWN_CALL = re.compile(r'(?:```(?:json)?\s*)?\{\s*"name"\s*:.*\}(?:\s*```)?', re.DOTALL)
 _SAVED_RESULT_KEYS = ("saved", "journal", "outcome", "not_taken")
 
 
@@ -219,6 +331,17 @@ def _tool_saved_something(result_text: str) -> bool:
     except ValueError:
         return False
     return isinstance(result, dict) and any(result.get(key) for key in _SAVED_RESULT_KEYS)
+
+
+def claims_a_save(reply: str) -> bool:
+    """Whether a reply says it saved something, rather than saying what is saved."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", reply.replace("’", "'")):
+        for match in _SAVE_CLAIM_PATTERN.finditer(sentence):
+            before = sentence[: match.start()]
+            start = max(before.rfind(","), before.rfind(";"), before.lower().rfind(" but ")) + 1
+            if not _NOT_A_CLAIM.search(sentence[start : match.end()].lstrip()):
+                return True
+    return False
 
 
 def is_not_taken_statement(text: str) -> bool:
@@ -248,6 +371,13 @@ def _result_reply(result_text: str) -> str | None:
         return None
     if result.get("report"):
         return "Those figures are calculated directly from your journals."
+    if "trades" in result:
+        if not result["trades"]:
+            return "There are no closed trades in your journals yet."
+        return (
+            f"Those are from your journals: {result['closed_trades']} closed trades in all. "
+            "Give me a trade ID if you'd like the details of one."
+        )
     if result.get("not_taken"):
         return "OK. That plan won't count in your results."
     if result.get("outcome"):
@@ -286,14 +416,15 @@ class OllamaClient:
         self.url = url.rstrip("/")
 
     def chat(
-        self, messages: list[dict], tools: list[dict], response_format: dict | None = None
+        self, messages: list[dict], tools: list[dict], response_format: dict | None = None,
+        *, on_token: Callable[[], None] | None = None,
     ) -> dict:
         """Send messages; ``response_format`` forces JSON matching a schema."""
         payload = {
             "model": self.model,
             "messages": messages,
             "tools": tools,
-            "stream": False,
+            "stream": on_token is not None,
             # Thinking made replies about four times slower with the same tool calls.
             "think": False,
             "options": {"temperature": 0, "num_ctx": 8192},
@@ -310,6 +441,8 @@ class OllamaClient:
             with urllib.request.urlopen(
                 request, timeout=REQUEST_TIMEOUT_SECONDS
             ) as response:
+                if on_token is not None:
+                    return self._read_stream(response, on_token)
                 return json.loads(response.read().decode("utf-8"))["message"]
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", "replace")
@@ -320,6 +453,47 @@ class OllamaClient:
             ) from None
         except (KeyError, ValueError) as error:
             raise OllamaError(f"Unexpected reply from Ollama: {error}") from None
+
+    def stream_chat(
+        self, messages: list[dict], tools: list[dict], *, on_token: Callable[[], None],
+        response_format: dict | None = None,
+    ) -> dict:
+        """Notify the caller on streamed content and return the completed message."""
+        return self.chat(messages, tools, response_format, on_token=on_token)
+
+    @staticmethod
+    def _read_stream(response, on_token: Callable[[], None]) -> dict:
+        content = []
+        calls = []
+        for line in response:
+            if not line.strip():
+                continue
+            chunk = json.loads(line)
+            if error := chunk.get("error"):
+                raise OllamaError(f"Ollama returned an error: {error}")
+            part = chunk.get("message") or {}
+            if token := part.get("content"):
+                content.append(token)
+                on_token()
+            calls.extend(part.get("tool_calls") or [])
+            if chunk.get("done"):
+                message = {"role": "assistant", "content": "".join(content)}
+                if calls:
+                    message["tool_calls"] = calls
+                return message
+        raise OllamaError("Ollama ended the stream before completing its reply.")
+
+    def problem(self) -> str | None:
+        """Return why ARIA can't chat right now, or ``None`` if Ollama is ready."""
+        try:
+            with urllib.request.urlopen(f"{self.url}/api/tags", timeout=3) as response:
+                models = json.loads(response.read().decode("utf-8"))["models"]
+            names = {model["name"] for model in models}
+        except (OSError, KeyError, TypeError, ValueError):
+            return "Ollama is not running"
+        if self.model in names or f"{self.model}:latest" in names:
+            return None
+        return f"{self.model} is not installed"
 
 
 def _tool_names() -> set[str]:
@@ -370,10 +544,67 @@ def _tool_calls_in_text(text: str) -> list[dict]:
 class Conversation:
     """One chat session: the message history and the tool loop."""
 
-    def __init__(self, client, runner: ToolRunner | None = None) -> None:
+    def __init__(
+        self,
+        client,
+        runner: ToolRunner | None = None,
+        *,
+        topic: str | None = None,
+        history: list[dict] | None = None,
+        on_activity: Callable[[Activity], None] | None = None,
+    ) -> None:
         self.client = client
         self.runner = runner or ToolRunner()
-        self.messages = [{"role": "system", "content": _system_prompt()}]
+        self.topic = topic
+        self.on_activity = on_activity
+        try:
+            account = self.runner.account()
+        except (accounts.AccountChoiceError, accounts.AccountNotFoundError):
+            account = None  # The user is asked before anything is done.
+        self.messages = [
+            {"role": "system", "content": _system_prompt(topic, account)},
+            *(history or []),
+        ]
+
+    def _request(
+        self, messages: list[dict], tools: list[dict], *, response_format: dict | None = None,
+    ) -> dict:
+        activity = self.on_activity
+        if activity is not None:
+            activity("thinking")
+            if stream_chat := getattr(self.client, "stream_chat", None):
+                last_token = float("-inf")
+
+                def on_token() -> None:
+                    nonlocal last_token
+                    now = monotonic()
+                    if now - last_token >= 1 / 15:
+                        last_token = now
+                        activity("token")
+
+                return stream_chat(messages, tools, on_token=on_token, response_format=response_format)
+        if response_format is not None:
+            return self.client.chat(messages, tools, response_format=response_format)
+        return self.client.chat(messages, tools)
+
+    def _run_tool(self, name: str, arguments: dict) -> str:
+        result = self.runner.run(name, arguments)
+        if self.on_activity is not None:
+            details = json.loads(result)
+            if details.get("error"):
+                self.on_activity("error")
+            elif name == "close_trade" and details.get("outcome") == "win":
+                self.on_activity("success")
+        return result
+
+    def _context(self) -> list[dict]:
+        """Return the system prompt and recent messages, starting at a user message."""
+        if len(self.messages) <= MAX_CONTEXT_MESSAGES + 1:
+            return self.messages
+        start = len(self.messages) - MAX_CONTEXT_MESSAGES
+        while start > 1 and self.messages[start]["role"] != "user":
+            start -= 1
+        return [self.messages[0], *self.messages[start:]]
 
     @staticmethod
     def _not_taken_arguments(text: str) -> dict:
@@ -384,7 +615,7 @@ class Conversation:
 
     def _answer_from_tool(self, name: str, arguments: dict) -> str:
         """Run a tool directly and reply from its result, without the model."""
-        result = self.runner.run(name, arguments)
+        result = self._run_tool(name, arguments)
         reply = _result_reply(result)
         if reply is None:
             details = json.loads(result)
@@ -400,7 +631,7 @@ class Conversation:
 
     def _update_saved_details(self, update: dict) -> str:
         """Save changed details and report what really happened, without the model."""
-        result = json.loads(self.runner.run("setup_account", update))
+        result = json.loads(self._run_tool("setup_account", update))
         if result.get("saved"):
             return "Done, I'll remember that."
         if result.get("declined"):
@@ -409,7 +640,7 @@ class Conversation:
 
     def _record_closed_trade(self, text: str) -> str | None:
         """Extract closing details with forced JSON; notes come straight from the user."""
-        message = self.client.chat(
+        message = self._request(
             [
                 {"role": "system", "content": _CLOSE_INSTRUCTIONS},
                 {"role": "user", "content": text},
@@ -426,7 +657,7 @@ class Conversation:
         arguments = {key: value for key, value in fields.items() if value is not None}
         arguments.pop("notes", None)
         arguments["notes"] = bullet_notes(text)
-        result = self.runner.run("close_trade", arguments)
+        result = self._run_tool("close_trade", arguments)
         self.messages.append(
             {
                 "role": "assistant",
@@ -441,20 +672,137 @@ class Conversation:
         )
         return result
 
+    def _reply(self, reply: str) -> str:
+        self.messages.append({"role": "assistant", "content": reply})
+        return reply
+
+    def _about_accounts(self, text: str, account: dict | None, update: dict) -> str | None:
+        """Answer about accounts from Python's records, so the model never guesses."""
+        if update:
+            return None
+        if account_scope.is_admin_request(text):
+            return ADMIN_REPLY
+        if account_scope.is_accounts_question(text):
+            key = account["account_key"] if account else None
+            console.show(f"\n{account_scope.accounts_summary(key)}\n")
+            return "Those are your accounts. Paper and live results are never added together."
+        if account is not None and account_scope.is_new_account_request(text):
+            created = prompts.ask_new_account()
+            return (
+                f"{accounts.display_name(created)} is set up. This chat stays on "
+                f"{accounts.display_name(account)}: start a new chat for the new account."
+            )
+        return None
+
+    def _about_dashboard(
+        self, text: str, account: dict, request: dashboard.Request
+    ) -> str:
+        """The dashboard as text, for plain chat. The app opens its screen instead."""
+        if request.help:
+            return dashboard.HOW
+        named = request.account
+        if named and named["account_key"] != account["account_key"]:
+            return (
+                f"This chat is {accounts.display_name(account)}, and that sounds like "
+                f"{accounts.display_name(named)}, so I haven't shown it. Use that account's "
+                "chat, or: aria dashboard --account NAME"
+            )
+        today = datetime.now(timezone.utc).date()
+        try:
+            if request.period:
+                period = periods.parse(request.period, today)
+            else:
+                period = dashboard.ask_period(today)
+            console.show(f"\n{dashboard.as_text(dashboard.for_account(account, period))}\n")
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            return f"I couldn't do that: {error}"
+        return "That's calculated by Python from your journals."
+
+    def _about_insights(self, request: insight_questions.Request) -> str:
+        """Every account's journals, compared by Python. Read-only, so any chat can ask."""
+        try:
+            shown, reply = insight_report.answer(request)
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            return f"I couldn't do that: {error}"
+        if shown:
+            console.show(f"\n{shown}\n")
+        return reply
+
+    def _about_rules(self, text: str, account: dict) -> str:
+        """Rules are read, saved and checked by Python, so the model can't claim one."""
+        # "for all live accounts" says who a rule covers. It isn't another account's name.
+        words, _ = rule_text.take_scope(text)
+        if other := account_scope.other_account_named(words, account, accounts.list_accounts()):
+            return (
+                f"This chat is {accounts.display_name(account)}, and that sounds like "
+                f"{other}, so I haven't done anything. Use that account's chat for its rules."
+            )
+        try:
+            return rule_book.answer(account, text)
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            return f"I couldn't do that: {error}"
+
     def send(self, text: str) -> str:
         """Send the user's message, run any requested tools and return ARIA's reply."""
-        self.runner.record_user_message(text)
-        self.messages[0]["content"] = _system_prompt()  # saved details may have changed
+        unchosen = False
+        try:
+            account = self.runner.account()
+        except (accounts.AccountChoiceError, accounts.AccountNotFoundError):
+            account, unchosen = None, True
+        # saved details may have changed
+        self.messages[0]["content"] = _system_prompt(self.topic, account)
         self.messages.append({"role": "user", "content": text})
+        if request := dashboard.read_request(text, accounts.list_accounts()):
+            if account is None:
+                return self._reply(CHOOSE_ACCOUNT)
+            return self._reply(self._about_dashboard(text, account, request))
+        if rule_book.is_rule_message(text) and not (
+            is_decision_question(text) and "rule" not in text.lower()
+        ):
+            if account is None:
+                return self._reply(CHOOSE_ACCOUNT)
+            return self._reply(self._about_rules(text, account))
+        if not saved_details_update(text) and not is_decision_question(text):
+            found = accounts.list_accounts()
+            if asked := insight_questions.read_request(text, found, account):
+                return self._reply(self._about_insights(asked))
+        if _SLASH_COMMAND.fullmatch(text.strip()):
+            known = text.strip().lower().split()[0] in ACCOUNT_COMMANDS
+            return self._reply(ADMIN_REPLY if known else UNKNOWN_COMMAND)  # never left to the model to pretend
+        update = saved_details_update(text)
+        if not is_decision_question(text):
+            if reply := self._about_accounts(text, account, update):
+                return self._reply(reply)
+        if unchosen:
+            return self._reply(CHOOSE_ACCOUNT)
+        if account is not None:
+            if other := account_scope.other_account_named(text, account, accounts.list_accounts()):
+                return self._reply(
+                    f"This chat is {accounts.display_name(account)}, and that sounds like "
+                    f"{other}, so I haven't done anything. Use a chat for that account "
+                    "(Ctrl+N), or press F3 to change this one's."
+                )
+        # Recorded only now, so figures meant for another account can't be saved to this one.
+        self.runner.record_user_message(text)
+        key = account["account_key"] if account else None
+        if match := _DELETE_JOURNAL_COMMAND.fullmatch(text.strip()):
+            try:
+                if key is None:
+                    raise accounts.AccountNotFoundError("Set up an account first.")
+                trade_id = prompts.confirm_journal_deletion(match[1], key)
+                reply = f"Journal {trade_id} deleted." if trade_id else "Deletion cancelled."
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            self.messages.append({"role": "assistant", "content": reply})
+            return reply
         if is_decision_question(text):
             self.messages.append({"role": "assistant", "content": DECISION_REPLY})
             return DECISION_REPLY
-        update = saved_details_update(text)
-        if update and accounts.retrieve_active_account() is not None:
+        if update and account is not None:
             reply = self._update_saved_details(update)
             self.messages.append({"role": "assistant", "content": reply})
             return reply
-        if is_not_taken_statement(text) and journals.planned_journals():
+        if key and is_not_taken_statement(text) and journals.planned_journals(key):
             return self._answer_from_tool("mark_not_taken", self._not_taken_arguments(text))
         if is_report_request(text):
             return self._answer_from_tool("show_performance", {"period": text})
@@ -464,14 +812,21 @@ class Conversation:
                 return reply
         saved_this_turn = False
         for _ in range(MAX_TOOL_ROUNDS):
-            message = self.client.chat(self.messages, TOOL_SCHEMAS)
+            message = self._request(self._context(), TOOL_SCHEMAS)
             calls = extract_tool_calls(message)
             if not calls:
                 reply = (message.get("content") or "").strip()
+                if _UNKNOWN_CALL.fullmatch(reply):
+                    reply = UNKNOWN_ACTION  # a tool the model made up, shown as raw JSON
                 self.messages.append({"role": "assistant", "content": reply})
                 # A model can claim a change it never made, so check before showing it.
-                if not saved_this_turn and _SAVE_CLAIM_PATTERN.search(reply):
-                    reply = f"{reply}\n\n{NOT_SAVED_NOTE}"
+                if not saved_this_turn:
+                    if _RULE_CLAIM_PATTERN.search(reply):
+                        reply = f"{reply}\n\n{NO_RULE_NOTE}"
+                    elif _CHANGE_CLAIM_PATTERN.search(reply):
+                        reply = f"{reply}\n\n{NOT_CHANGED_NOTE}"
+                    elif claims_a_save(reply):
+                        reply = f"{reply}\n\n{NOT_SAVED_NOTE}"
                 return reply
             self.messages.append(
                 {
@@ -485,7 +840,7 @@ class Conversation:
             )
             fixed_reply = None
             for call in calls:
-                result = self.runner.run(call["name"], call["arguments"])
+                result = self._run_tool(call["name"], call["arguments"])
                 self.messages.append(
                     {"role": "tool", "tool_name": call["name"], "content": result}
                 )
@@ -497,13 +852,19 @@ class Conversation:
         return "Sorry, I got stuck on that one. Could you try saying it another way?"
 
 
-def run_chat(model: str | None = None) -> int:
+def selected_model(model: str | None = None) -> str:
+    return model or os.environ.get("ARIA_MODEL") or DEFAULT_MODEL
+
+
+def run_chat(model: str | None = None, account_id: str | None = None) -> int:
     """Run the interactive chat until the user leaves."""
-    selected = model or os.environ.get("ARIA_MODEL") or DEFAULT_MODEL
-    conversation = Conversation(OllamaClient(selected))
-    account = accounts.retrieve_active_account()
+    selected = selected_model(model)
+    conversation = Conversation(OllamaClient(selected), ToolRunner(account_id))
+    account = accounts.retrieve_active_account(account_id)
     if account and account.get("user_name"):
         print(f"Hi {account['user_name']}.")
+    if account:
+        print(f"This chat is on {accounts.display_name(account)}.")
     print(f"ARIA (model: {selected}). Say 'exit' to leave. ARIA never places trades.")
     print("Nothing is saved until you see a 'Journal created' or 'Trade closed' line.\n")
     while True:
