@@ -2,15 +2,15 @@
 
 - **Finished:** Phase 0 — Foundation
 - **Current:** Phase 4 — Conversation and terminal experience
-- **Next task:** 3.9 Insights across accounts
-- **On hold:** 1.8 Forex in the terminal and journal
+- **Next task:** none planned
+- **Not planned:** 1.8 Forex in the terminal and journal, and further design work on the app
 
 ## Open questions
 
 - **Commission:** how fees should be handled is still to be decided. For now each
   instrument keeps its saved value.
 
-Status key: ✅ done · 👉 next · ⬜ not started · ⏸ on hold
+Status key: ✅ done · 👉 next · ⬜ not started · ⏸ not planned
 
 ## How ARIA is used
 
@@ -90,7 +90,7 @@ in `data/user/` are the journal; the database holds the account and instruments.
 | ✅ | 2.4 Add opening time, closing time and notes headers to the current journals |
 | ⬜ | 2.5 Check journals for missing or inconsistent data |
 
-## 👉 Phase 3 — Performance analysis
+## Phase 3 — Performance analysis
 
 **Goal:** answer questions about performance from journal data, using Python only.
 
@@ -104,12 +104,12 @@ in `data/user/` are the journal; the database holds the account and instruments.
 | ✅ | 3.6 Warnings when a sample is too small to draw a conclusion from |
 | ✅ | 3.7 Trading rules: warnings when planning and closing, and breaks found in past trades |
 | ✅ | 3.8 Dashboard for each account: a graph of gains and a simple summary |
-| 👉 | 3.9 Insights across accounts: best account, strategy and simple patterns |
+| ✅ | 3.9 Insights across accounts: best account, strategy and simple patterns |
 
 ## Phase 4 — Conversation and terminal experience
 
 **Goal:** the user talks to ARIA naturally, and it looks good. The first version of the
-app is built, and its design will be developed further.
+app is built. No further design work is planned.
 
 | | Task |
 |---|---|

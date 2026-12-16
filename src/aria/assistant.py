@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Literal
 
 from aria import account_repository as accounts
-from aria import account_scope, console, dashboard, periods
+from aria import account_scope, console, dashboard, insight_questions, insight_report, periods
 from aria import journal as journals
 from aria import prompts, rule_book, rule_text
 from aria.tools import TOOL_SCHEMAS, ToolRunner
@@ -44,6 +44,7 @@ repeat or recalculate them; add a brief comment at most.
 - For past or closed trades, use list_trades, then get_journal for one trade's \
 details. get_status only lists plans that are still waiting to be closed.
 - If a journal field is empty or null, say it was not recorded. Never fill the gap.
+- Never judge how well the user is doing, or which account, strategy, time or instrument is best. Say to type /insights for that.
 - For general conversation, just reply normally. Do not use a tool.
 - Each chat works on one account, named below. You cannot change it or act on another \
 account. Never guess whether an account is paper or live: it is stated below.
@@ -237,10 +238,11 @@ _NOT_TAKEN_PATTERN = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _REPORT_PATTERN = re.compile(
-    r"\b(?:expectancy|win ?rate|performance|stats|statistics|how am i doing|how did i do"
+    r"\b(?:expectancy|win ?rate|performance|stats|statistics|how did i do"
+    r"|how(?: am i| i'?m| i’m| i am|'?s i| do you think i'?m) doing|(?:brief|quick|short) analysis"
     r"|how have i (?:done|been doing)|best strategy|works? best|best time|worked best)\b"
     r"|\bwhat(?:'s| is| was)\b.*\b(?:p&l|pnl|profit)\b"
-    r"|\banaly[sz](?:e|ing)\b[^.!?\n]*\b(?:trades|results|account)\b"
+    r"|\banaly[sz](?:e|ing|r|er|is)\b[^.!?\n]*\b(?:trades|results|account)\b"
     r"|\b(?:full|complete) analysis\b"
     r"|\bhow many (?:closed |losing |winning )?trades\b",
     re.IGNORECASE | re.DOTALL,
@@ -716,6 +718,16 @@ class Conversation:
             return f"I couldn't do that: {error}"
         return "That's calculated by Python from your journals."
 
+    def _about_insights(self, request: insight_questions.Request) -> str:
+        """Every account's journals, compared by Python. Read-only, so any chat can ask."""
+        try:
+            shown, reply = insight_report.answer(request)
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            return f"I couldn't do that: {error}"
+        if shown:
+            console.show(f"\n{shown}\n")
+        return reply
+
     def _about_rules(self, text: str, account: dict) -> str:
         """Rules are read, saved and checked by Python, so the model can't claim one."""
         # "for all live accounts" says who a rule covers. It isn't another account's name.
@@ -750,6 +762,10 @@ class Conversation:
             if account is None:
                 return self._reply(CHOOSE_ACCOUNT)
             return self._reply(self._about_rules(text, account))
+        if not saved_details_update(text) and not is_decision_question(text):
+            found = accounts.list_accounts()
+            if asked := insight_questions.read_request(text, found, account):
+                return self._reply(self._about_insights(asked))
         if _SLASH_COMMAND.fullmatch(text.strip()):
             known = text.strip().lower().split()[0] in ACCOUNT_COMMANDS
             return self._reply(ADMIN_REPLY if known else UNKNOWN_COMMAND)  # never left to the model to pretend

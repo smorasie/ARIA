@@ -220,7 +220,8 @@ def _highest_line(groups: list[tuple[str, Summary]], currency: str) -> str:
     name, summary = qualifying[0]
     return (
         f"Highest expectancy with at least {MIN_GROUP_TRADES} trades: {name} "
-        f"({_money(summary.expectancy, currency)} per trade over {summary.trades} trades)."
+        f"({_money(summary.expectancy, currency)} per trade over {summary.trades} trades). "
+        "That may be luck: /insights checks."
     )
 
 

@@ -54,7 +54,7 @@ class View:
         return self.account["account_currency"]
 
 
-def _placed_at(trade: analysis.Trade, period: Period) -> datetime:
+def placed_at(trade: analysis.Trade, period: Period) -> datetime:
     """Return when a trade's result goes on the graph, inside the period counting it."""
     moment = trade.closed_at or trade.opened_at
     if moment is None:
@@ -85,7 +85,7 @@ def build(
     trades = [trade for trade in own.trades if trade.currency == currency]
     chosen = [trade for trade in trades if period.contains(trade.day)]
     placed = sorted(
-        ((_placed_at(trade, period), trade) for trade in chosen),
+        ((placed_at(trade, period), trade) for trade in chosen),
         key=lambda pair: (pair[0], pair[1].trade_id),
     )
     points, running, peak, drawdown = [], 0.0, 0.0, 0.0

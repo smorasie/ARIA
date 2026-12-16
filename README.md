@@ -25,7 +25,7 @@ deterministic Python code rather than by an AI model.
 
 Phase 4 — Conversation and terminal experience. See [docs/PHASES.md](docs/PHASES.md) for the full roadmap.
 
-ARIA can size futures positions, keep the journal, check your trading rules, graph your gains and report your performance, in
+ARIA can size futures positions, keep the journal, check your trading rules, graph your gains, compare your accounts and report your performance, in
 plain English or with commands. Second opinions from outside AI tools are not built yet.
 
 ## Getting started
@@ -125,6 +125,39 @@ A date without a year is the most recent one, and numbers put the day first.
 
 In a terminal, `aria dashboard` asks for the period, or takes one:
 `aria dashboard last 2 weeks --account live-us`.
+
+## Insights across accounts
+
+Ask in your own words in any chat, type `/insights`, or run `aria insights`.
+
+| Ask | Or type |
+|---|---|
+| Which account is doing best? | `/insights accounts` |
+| What is my winning strategy so far? | `/insights strategy` |
+| What time of day do I trade best? | `/insights time` |
+| Which instrument works for me? | `/insights instrument` |
+| How long are my positions open? | `/insights holding` |
+| Find simple winning correlations | `/insights patterns` |
+| What costs me most? | `/insights habits` |
+| Everything | `/insights full` |
+
+Any period works: "best strategy in the last 2 weeks", `/insights time since 1 Dec`.
+Name an account ("winning strategy in TWR"), or say live or paper, to look at only that.
+
+How ARIA decides, always in Python:
+
+- **Best account:** ranked by R, the result against the money risked, as money favours the
+  biggest account. An account needs 5 trades. Return is each result against the balance it
+  was traded on, compounded, so deposits and withdrawals don't count.
+- **Paper and live** are compared, never put in one group.
+- **Luck:** a pattern needs luck to explain it less than 5% of the time, counting
+  everything checked. Results are only shuffled within an account, so a good account can't
+  make its hour or strategy look good. It needs 15 trades on each side to "hold up".
+- **Traps are named:** groups that are negative only because losses went past the risk
+  limit, and groups that are the same trades, so they can't be told apart.
+- **Long strategy names:** say "group my strategies". ARIA suggests a short list and saves
+  only what you approve, in `data/user/settings/`. Journals and rules keep the exact names.
+  "show strategy groups" and "clear strategy groups" do what they say.
 
 ## Trading rules
 
@@ -268,6 +301,8 @@ Everything can also be done with commands, without Ollama.
 .venv/bin/aria delete 261201-0930
 .venv/bin/aria stats --last-month
 .venv/bin/aria dashboard last 2 weeks
+.venv/bin/aria insights                   # or: accounts, strategy, time, full, groups
+.venv/bin/aria insights strategy last 3 months
 .venv/bin/aria rules
 .venv/bin/aria rules add max 3 trades a day --account live-us
 .venv/bin/aria rules change 1 max 4 trades a day
@@ -328,10 +363,14 @@ aria/
 │       ├── console.py          # shows results and asks questions, in the app or as text
 │       ├── dashboard.py        # dashboard figures, as text for chat and commands
 │       ├── exchange_rates.py
+│       ├── insight_questions.py # spots questions that insights answer
+│       ├── insight_report.py   # insights in words and tables
+│       ├── insights.py         # compares accounts, strategies, times and instruments
 │       ├── instrument_repository.py
 │       ├── journal.py          # journal files
 │       ├── journal_scan.py     # finds journals without an account
 │       ├── logging_config.py
+│       ├── luck.py             # how often luck alone explains a difference
 │       ├── main.py
 │       ├── paths.py            # keeps ARIA's data inside this folder
 │       ├── periods.py          # date periods in plain English
@@ -342,6 +381,7 @@ aria/
 │       ├── rule_checks.py      # checks trades against rules
 │       ├── rule_text.py        # reads rules written in English
 │       ├── rules.py            # the kinds of rule and how they are saved
+│       ├── strategy_groups.py  # the short list of strategies you approve
 │       └── tools.py            # actions the chat model can request
 ├── tests/
 ├── .env.example
