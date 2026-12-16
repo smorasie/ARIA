@@ -16,7 +16,7 @@ from textual.widgets.option_list import Option
 
 from aria import account_admin
 from aria import account_repository as accounts
-from aria import chats, journal_scan, prompts, rules
+from aria import chats, dashboard, journal_scan, periods, prompts, rules
 from aria.assistant import ACCOUNT_COMMANDS, Activity, OllamaClient, selected_model
 from aria.tui import panels
 from aria.tui.dialogs import (
@@ -30,6 +30,7 @@ from aria.tui.dialogs import (
     SetupDialog,
     UserNameDialog,
 )
+from aria.tui.dashboard import DashboardScreen
 from aria.tui.loading import LOADING_SECONDS, LoadingScreen
 from aria.tui.mascot_widget import BrailleMascot
 from aria.tui.session import AppConsole, ChatSession, Question
@@ -121,6 +122,7 @@ class AriaApp(App):
         Binding("f2", "rename_chat", "Rename", priority=True),
         Binding("f3", "accounts", "Account", priority=True),
         Binding("f4", "rules", "Rules", priority=True),
+        Binding("f5", "dashboard", "Dashboard", priority=True),
         Binding("ctrl+up", "switch_chat(-1)", "Previous", priority=True, show=False),
         Binding("ctrl+down", "switch_chat(1)", "Next chat", priority=True, show=False),
     ]
@@ -341,6 +343,31 @@ class AriaApp(App):
 
     def action_accounts(self) -> None:
         self.run_worker(self._accounts_menu(), group="accounts")
+
+    def action_dashboard(self) -> None:
+        self._open_dashboard(dashboard.Request())
+
+    def _open_dashboard(self, request: dashboard.Request) -> None:
+        """Show an account's dashboard: the one named, or else this chat's."""
+        if request.help:
+            self.notify(dashboard.HOW, markup=False)
+            return
+        try:
+            if not accounts.list_accounts():
+                self.notify("No account is set up.")
+                return
+            account = request.account or self._account_for(self.sessions.get(self.active_id or ""))
+            spec = request.period or "all"
+            try:
+                periods.parse(spec, datetime.now(timezone.utc).date())
+            except ValueError as error:
+                self.notify(f"{error} Showing all trades: press / to type another.", markup=False)
+                spec = "all"
+        except (LookupError, RuntimeError, OSError) as error:
+            self.notify(str(error), severity="error", markup=False)
+            return
+        key = account["account_key"] if account else None
+        self.push_screen(DashboardScreen(key, spec), lambda _: self.refresh_panels())
 
     def action_rules(self) -> None:
         self.run_worker(self._rules_menu(), group="accounts")
@@ -860,7 +887,7 @@ class AriaApp(App):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if len(self.screen_stack) > 1 and action != "quit":
             return False
-        if action in ("accounts", "rules"):
+        if action in ("accounts", "rules", "dashboard"):
             return not self.starting
         if action == "cancel_question":
             session = self.sessions.get(self.active_id or "")
@@ -885,6 +912,10 @@ class AriaApp(App):
             return
         elif self.starting:
             return
+        elif text.lower() == "/dashboard":
+            self.action_dashboard()
+        elif request := dashboard.read_request(text, accounts.list_accounts()):
+            self._open_dashboard(request)
         elif text.lower() == "/rules":
             self.action_rules()
         elif text.lower() in ACCOUNT_COMMANDS:
@@ -957,7 +988,7 @@ class AriaApp(App):
         session.mascot_state = "thinking"
         self._show_chat_list()
         self._show_state()
-        if session.chat.chat_id != self.active_id:
+        if session.chat.chat_id != self.active_id or isinstance(self.screen, DashboardScreen):
             self.notify(f"ARIA has a question in {session.chat.title}.", markup=False)
 
     def _turn_finished(self, session: ChatSession, kind: str, reply: str) -> None:

@@ -5,19 +5,15 @@ record what the rule needs. Days, weeks (from Monday) and times are UTC.
 """
 
 import math
-import re
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 
 from aria import journal as journals
 from aria.rules import DAY_NAMES, METRICS, Rule, plain
 
 BROKEN, UNKNOWN = "broken", "unknown"
 _CENT = 0.011  # journals round money to the penny
-_OPENED = ("opened_at", "entry_time_utc", "entry_time")
-_CLOSED = ("closed_at", "exit_time_utc", "exit_time", "actual_exit_time")
-_FULL_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*")
 
 
 def _number(value) -> float | None:
@@ -29,27 +25,6 @@ def _part(journal, *path):
     for name in path:
         journal = journal.get(name) if isinstance(journal, dict) else None
     return journal
-
-
-def _moment(value) -> datetime | None:
-    """Read a full date and time. Older journals use a few layouts, all in UTC."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip().removesuffix(" UTC")
-    if not _FULL_TIME.fullmatch(text):
-        return None
-    try:
-        found = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    return found.replace(tzinfo=timezone.utc) if found.tzinfo is None else found.astimezone(timezone.utc)
-
-
-def _first_moment(journal: dict, names: tuple[str, ...]) -> datetime | None:
-    for name in names:
-        if found := _moment(_part(journal, "execution", name)):
-            return found
-    return None
 
 
 @dataclass(frozen=True, eq=False)
@@ -105,10 +80,9 @@ def facts(journal: dict, *, planning_at: datetime | None = None) -> Facts:
     """Read one journal. ``planning_at`` is for a plan being made now."""
     status = _part(journal, "execution", "status")
     is_plan = status == journals.STATUS_PLANNED
-    opened = planning_at or _first_moment(journal, _OPENED)
-    closed = None if is_plan else _first_moment(journal, _CLOSED)
-    if opened and closed and closed < opened:
-        opened = closed = None
+    opened, closed = journals.trade_times(journal)
+    if is_plan:
+        opened, closed = planning_at or opened, None
     day = opened.date() if opened else None
     if day is None:
         try:
@@ -171,7 +145,7 @@ class Finding:
 
 
 def _happened_before(trade: Facts, set_at: str) -> bool:
-    set_moment = _moment(set_at)
+    set_moment = journals.read_moment(set_at)
     if set_moment is None:
         return False
     if moment := trade.closed or trade.opened:

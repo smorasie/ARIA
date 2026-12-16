@@ -28,6 +28,10 @@ STATUS_NOT_TAKEN = "not_taken"
 
 TRADE_ID = r"\d{6}-\d{4}(?:\.\d{1,3})?"
 _TRADE_ID_PATTERN = re.compile(TRADE_ID)
+# Older journals recorded times under other names and in a few layouts, all in UTC.
+_OPENED_FIELDS = ("opened_at", "entry_time_utc", "entry_time")
+_CLOSED_FIELDS = ("closed_at", "exit_time_utc", "exit_time", "actual_exit_time")
+_FULL_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*")
 _FILE_NAME_PATTERN = re.compile(rf"{TRADE_ID}-.+\.json")
 
 
@@ -319,6 +323,37 @@ def journal_path(trade_id: str) -> Path:
         names = ", ".join(path.name for path in matches)
         raise JournalStateError(f"Trade ID {trade_id} matches several files: {names}.")
     return matches[0]
+
+
+def read_moment(value) -> datetime | None:
+    """Read a full date and time as UTC, or ``None``."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().removesuffix(" UTC")
+    if not _FULL_TIME.fullmatch(text):
+        return None
+    try:
+        found = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if found.tzinfo is None:
+        return found.replace(tzinfo=timezone.utc)
+    return found.astimezone(timezone.utc)
+
+
+def trade_times(journal: dict) -> tuple[datetime | None, datetime | None]:
+    """Return when a trade opened and closed. Times that contradict are not used."""
+    execution = journal.get("execution")
+    if not isinstance(execution, dict):
+        return None, None
+
+    def first(fields: tuple[str, ...]) -> datetime | None:
+        return next((found for name in fields if (found := read_moment(execution.get(name)))), None)
+
+    opened, closed = first(_OPENED_FIELDS), first(_CLOSED_FIELDS)
+    if opened and closed and closed < opened:
+        return None, None
+    return opened, closed
 
 
 def id_in_name(file_name: str) -> str | None:

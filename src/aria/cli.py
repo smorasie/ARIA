@@ -1,6 +1,7 @@
 """ARIA's terminal commands. ARIA only plans and records trades; it never trades."""
 
 import argparse
+import shutil
 import sys
 from datetime import datetime, timezone
 
@@ -11,7 +12,7 @@ from aria import assistant
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
-from aria import journal_scan, prompts, rule_book, rule_text, rules
+from aria import dashboard, journal_scan, periods, prompts, rule_book, rule_text, rules
 from aria.local import database
 from aria.paths import require_project_folder
 from aria.position_calculator import position_calculator
@@ -455,6 +456,25 @@ def _delete(args) -> int:
     return 0
 
 
+def _dashboard(args) -> int:
+    """Show each account's dashboard, or the one named."""
+    found = [accounts.find_account(args.account)] if args.account else accounts.list_accounts()
+    if not found:
+        raise accounts.AccountNotFoundError("No account exists.")
+    today = datetime.now(timezone.utc).date()
+    if args.period:
+        period = periods.parse(" ".join(args.period), today)
+    elif _in_terminal():
+        period = dashboard.ask_period(today)
+    else:
+        period = periods.ALL_TIME
+    width = min(100, max(40, shutil.get_terminal_size((72, 24)).columns - 2))
+    for position, account in enumerate(found):
+        text = dashboard.as_text(dashboard.for_account(account, period), width).replace("### ", "")
+        print(("\n" if position else "") + text)
+    return 0
+
+
 def _rules(args) -> int:
     """Report each account's rules, every break included."""
     found = [accounts.find_account(args.account)] if args.account else accounts.list_accounts()
@@ -640,6 +660,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--currency", "--home-currency", dest="currency", help="your home currency"
     )
     setup.set_defaults(handler=_setup)
+
+    board = commands.add_parser(
+        "dashboard", parents=[scoped], help="show a graph of your gains and a short summary"
+    )
+    board.add_argument(
+        "period", nargs="*", help="any period, such as: last 2 weeks, since 1 dec, all"
+    )
+    board.set_defaults(handler=_dashboard)
 
     rule = commands.add_parser(
         "rules", parents=[scoped], help="show, add or change your trading rules"

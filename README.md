@@ -25,7 +25,7 @@ deterministic Python code rather than by an AI model.
 
 Phase 4 — Conversation and terminal experience. See [docs/PHASES.md](docs/PHASES.md) for the full roadmap.
 
-ARIA can size futures positions, keep the journal, check your trading rules and report your performance, in
+ARIA can size futures positions, keep the journal, check your trading rules, graph your gains and report your performance, in
 plain English or with commands. Second opinions from outside AI tools are not built yet.
 
 ## Getting started
@@ -96,6 +96,36 @@ can't do any of them.
   `aria account restore-journals`. Then ARIA asks whose they are. A journal is never
   replaced: one already back, or changed since, stays in the archive.
 
+## Dashboard
+
+`F5`, `/dashboard` or "show my dashboard" opens one account's gains as a graph, with a
+summary: win rate, profit factor, average win and loss, R, the biggest fall and broken rules.
+Each period starts from zero and never earlier than the account's first trade.
+
+| Key | Action |
+|---|---|
+| `1` to `6` | Last 7 days, 2 weeks, 1 month, 3 months, 6 months, 1 year |
+| `0` | All, from the first trade (shown first) |
+| `/` | Type any period |
+| `a` | Next account. No chat's account changes |
+| `←` `→` or the mouse | Pick out a trade on the graph |
+| `t` | The trades as a list |
+| `Esc` | Back |
+
+A typed period can be a length (`10 days`, `6w`, `3 months`), dates (`since 1 Dec`,
+`1 to 14 Dec`, `14/12`), or a name (`today`, `this week`, `last month`, `November`,
+`this year`, `all`). Reports in chat understand periods too, as in "how did I do in the last 2 weeks".
+A date without a year is the most recent one, and numbers put the day first.
+
+- "last week" is the last 7 days and "last month" is the calendar month before this one.
+- A trade counts on the day it opened, as in reports, and is drawn when it closed. Trades
+  without times are placed by trade ID, and ARIA says how many.
+- The balance line is the account's now, whatever the period. If its change since the start
+  differs from the journals' total, ARIA says by how much.
+
+In a terminal, `aria dashboard` asks for the period, or takes one:
+`aria dashboard last 2 weeks --account live-us`.
+
 ## Trading rules
 
 You create rules in English, from a menu (`F4`, or `/rules`) or with `aria rules`.
@@ -164,6 +194,7 @@ open it again. Chats are saved in `data/user/chats/`.
 | `F2` | Rename the chat |
 | `F3` | Accounts: switch, add, edit, review, archive, restore, reset |
 | `F4` | Rules: see breaks, add, change, pause, delete |
+| `F5` | Dashboard: a graph of your gains |
 | `Ctrl+Up` / `Ctrl+Down` | Previous / next chat |
 | `Ctrl+B` | Toggle the overview on wide terminals, swap side panels on narrower terminals, or cycle views on compact terminals |
 | `Esc` | Cancel ARIA's question |
@@ -236,6 +267,7 @@ Everything can also be done with commands, without Ollama.
 .venv/bin/aria skip
 .venv/bin/aria delete 261201-0930
 .venv/bin/aria stats --last-month
+.venv/bin/aria dashboard last 2 weeks
 .venv/bin/aria rules
 .venv/bin/aria rules add max 3 trades a day --account live-us
 .venv/bin/aria rules change 1 max 4 trades a day
@@ -294,6 +326,7 @@ aria/
 │       ├── chats.py            # saved chats
 │       ├── cli.py              # terminal commands
 │       ├── console.py          # shows results and asks questions, in the app or as text
+│       ├── dashboard.py        # dashboard figures, as text for chat and commands
 │       ├── exchange_rates.py
 │       ├── instrument_repository.py
 │       ├── journal.py          # journal files
@@ -301,6 +334,8 @@ aria/
 │       ├── logging_config.py
 │       ├── main.py
 │       ├── paths.py            # keeps ARIA's data inside this folder
+│       ├── periods.py          # date periods in plain English
+│       ├── plot.py             # the braille line graph
 │       ├── position_calculator.py
 │       ├── prompts.py          # questions asked in the terminal
 │       ├── rule_book.py        # rule questions, warnings and reports
