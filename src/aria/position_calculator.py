@@ -267,7 +267,8 @@ def forex_entry(
         f" | Entry | Stop | TP: {entry} | {stop} | {target}\n"
         f" | Stop | Target: {data['stop_pips']} | {data['target_pips']} pips\n"
         f" | Position size: {units:,} {base} ({data['lots']:g} lots)\n"
-        f" | Exchange rate: {rate:.6g} {home} per {quote} ({rate_source})\n"
+        + (f" | Exchange rate: {rate:.6g} {home} per {quote} ({rate_source})\n" if quote != home else "")
+        +
         f" | Planned risk: {data['planned_risk']:.2f} {home}\n"
         f" | Planned margin: {data['planned_margin']:.2f} {home} at {leverage:g}:1\n"
         f" | Risk | Reward: {data['risk_reward_ratio']:.2f}R\n"
