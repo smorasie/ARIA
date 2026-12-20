@@ -8,6 +8,7 @@ The model is treated as an unreliable messenger:
 * Anything saved is shown to the user and confirmed first.
 """
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -16,6 +17,7 @@ from aria import account_repository as accounts
 from aria import analysis
 from aria import console
 from aria import exchange_rates as rates
+from aria import instrument_text
 from aria import instrument_repository as instruments
 from aria import journal as journals
 from aria import prompts
@@ -25,6 +27,15 @@ from aria.position_calculator import position_calculator
 
 _NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?|\.\d+")
 _TIME_PATTERN = re.compile(r"\b\d{1,2}:\d{2}\b")
+_STRATEGY_PATTERN = re.compile(
+    r"(?:--strategy[\s:=]+|\bstrategy\s*[:=]\s*)([A-Za-z][\w-]*)", re.IGNORECASE
+)
+# Other names people and brokers use for a tool's fields.
+_ARGUMENT_ALIASES = {
+    "multiplier": "contract_multiplier",
+    "margin_initial": "margin",
+    "initial_margin": "margin",
+}
 DEFAULT_TRADES_LISTED = 10
 MAX_TRADES_LISTED = 50
 
@@ -163,7 +174,6 @@ TOOL_SCHEMAS = [
         },
         [
             "symbol",
-            "name",
             "quote_currency",
             "contract_multiplier",
             "tick_size",
@@ -194,9 +204,15 @@ class ToolRunner:
         # so a new plan cannot reuse the old trade's stop and target unnoticed.
         self._plan_numbers: set[float] = set()
         self._user_times: set[str] = set()
+        self._strategy: str | None = None
+        # A plan waiting for its instrument, and the details given for it so far.
+        self.pending_plan: dict | None = None
+        self.pending_instrument: dict | None = None
 
     def record_user_message(self, text: str) -> None:
         self._user_text.append(_normalized_text(text))
+        if strategy := _STRATEGY_PATTERN.search(text):
+            self._strategy = strategy[1]
         for match in _NUMBER_PATTERN.findall(text):
             self._user_numbers.add(float(match.replace(",", "")))
             self._plan_numbers.add(float(match.replace(",", "")))
@@ -227,6 +243,9 @@ class ToolRunner:
             "numbers": sorted(self._user_numbers),
             "plan_numbers": sorted(self._plan_numbers),
             "times": sorted(self._user_times),
+            "strategy": self._strategy,
+            "pending_plan": self.pending_plan,
+            "pending_instrument": self.pending_instrument,
         }
 
     def restore_stated(self, stated: dict) -> None:
@@ -234,6 +253,66 @@ class ToolRunner:
         self._user_numbers = set(stated.get("numbers", []))
         self._plan_numbers = set(stated.get("plan_numbers", []))
         self._user_times = set(stated.get("times", []))
+        self._strategy = stated.get("strategy")
+        self.pending_plan = stated.get("pending_plan")
+        self.pending_instrument = stated.get("pending_instrument")
+
+    def _forget_plan(self) -> None:
+        self._plan_numbers.clear()
+        self._strategy = self.pending_plan = None
+
+    def missing_instrument_fields(self) -> list[str]:
+        given = self.pending_instrument or {}
+        return [field for field in instrument_text.REQUIRED if field not in given]
+
+    def _named_instrument(self, symbol) -> bool:
+        """Whether this is a saved instrument or a symbol the user actually typed."""
+        word = str(symbol or "").strip().casefold()
+        if not word:
+            return False
+        if word.upper() in [row["symbol"] for row in instruments.list_instruments()]:
+            return True
+        pattern = rf"(?<![\w-]){re.escape(word)}(?![\w-])"
+        return word != "unknown" and any(re.search(pattern, said) for said in self._user_text)
+
+    def resume_with_symbol(self, text: str) -> str | None:
+        """Size the waiting plan when the reply to "which instrument?" is just a symbol."""
+        plan = self.pending_plan
+        word = text.strip().strip(".\"'")
+        if not plan or plan["symbol"] or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,7}", word):
+            return None
+        saved = [row["symbol"] for row in instruments.list_instruments()]
+        if not (word.isupper() or word.upper() in saved):
+            return None  # an ordinary word such as "thanks"
+        return self.run("plan_trade", {**plan, "symbol": word.upper()})
+
+    def add_instrument_details(self, details: dict) -> str | None:
+        """Keep what the user gave. Save once complete, else return what is still needed."""
+        if (self.pending_instrument or {}).get("symbol") != details["symbol"]:
+            self.pending_instrument = {}
+        self.pending_instrument = {**self.pending_instrument, **details}
+        if self.missing_instrument_fields():
+            return None
+        return self.run("save_instrument", self.pending_instrument)
+
+    def instrument_request(self, symbol: str) -> str:
+        """Say exactly what is still needed for an instrument, and nothing else."""
+        home = self._required_account()["account_currency"]
+        needed = [
+            instrument_text.REQUIRED[field] + (f" in {home}" if field == "margin" else "")
+            for field in self.missing_instrument_fields()
+        ]
+        listed = " and ".join([", ".join(needed[:-1]), needed[-1]]) if len(needed) > 1 else needed[0]
+        reply = f"For {symbol} I still need {listed}."
+        saved = [row["symbol"] for row in instruments.list_instruments()]
+        if saved and symbol not in saved:
+            reply += f" (Already saved: {', '.join(saved)}.)"
+        if plan := self.pending_plan:
+            reply += (
+                f" I've kept your plan (entry {plan['entry']:g}, stop {plan['stop']:g}, "
+                f"target {plan['target']:g}), so don't send it again."
+            )
+        return reply
 
     def _stated_number(self, name: str, value):
         """Return a number the user stated; refuse anything the model made up."""
@@ -292,8 +371,14 @@ class ToolRunner:
         handler = getattr(self, f"_tool_{name}", None)
         if handler is None:
             return json.dumps({"error": f"Unknown tool: {name}"})
+        # Extra details are ignored, never a reason to make the user type it all again.
+        accepted = inspect.signature(handler).parameters
+        arguments = {
+            _ARGUMENT_ALIASES.get(key, key) if key not in accepted else key: value
+            for key, value in (arguments or {}).items()
+        }
         try:
-            result = handler(**(arguments or {}))
+            result = handler(**{k: v for k, v in arguments.items() if k in accepted})
         except TypeError as error:
             result = {"error": f"Bad request for {name}: {error}"}
         except (ValueError, LookupError, RuntimeError, OSError) as error:
@@ -344,17 +429,38 @@ class ToolRunner:
         }
 
     def _tool_plan_trade(
-        self, symbol, entry, stop, target, strategy=None, what_if=False
+        self, entry, stop, target, symbol=None, strategy=None, what_if=False
     ) -> dict:
         entry = self._stated_plan_price("entry", entry)
         stop = self._stated_plan_price("stop", stop)
         target = self._stated_plan_price("target", target)
         account = prompts.remind_if_account_is_old(self._required_account())
+        plan = {
+            "entry": entry,
+            "stop": stop,
+            "target": target,
+            "strategy": strategy or self._strategy,
+            "what_if": what_if,
+        }
+        # A small model fills in "UNKNOWN" or similar when the user named nothing.
+        if not self._named_instrument(symbol):
+            self.pending_plan = {**plan, "symbol": None}
+            question = (
+                f"Which instrument is this for? I've kept your plan (entry {entry:g}, "
+                f"stop {stop:g}, target {target:g}), so just send the symbol."
+            )
+            return {"error": "No instrument was named.", "needs_instrument": question}
         try:
             instrument = instruments.get_instrument(symbol)
         except instruments.InstrumentNotFoundError as error:
             saved = [row["symbol"] for row in instruments.list_instruments()]
-            return {"error": str(error), "saved_instruments": saved}
+            symbol = instruments.normalize_symbol(symbol)
+            self.pending_plan = {**plan, "symbol": symbol}
+            return {
+                "error": str(error),
+                "saved_instruments": saved,
+                "needs_instrument": self.instrument_request(symbol),
+            }
         if instrument["instrument_type"] != "futures":
             raise ValueError("Only futures can be planned for now.")
 
@@ -382,10 +488,14 @@ class ToolRunner:
             "warning": data["warning"],
             "journal": None,
         }
+        self.pending_plan = None
         if data["contracts"] < 1:
             return result
         saving = what_if is not True
         said = self._user_text[-1] if self._user_text else ""
+        strategy = strategy or self._strategy
+        if self._strategy:
+            said = f"{said} {self._strategy}"  # given earlier, with the plan
         if saving:
             strategy = rule_book.plan_strategy(account, said, strategy)
         elif strategy and rules.plain(strategy) not in rules.plain(said):
@@ -407,7 +517,7 @@ class ToolRunner:
             data, strategy=strategy, account=account, rule_answers=answers
         )
         console.show(f"Journal created: {_shown_path(path)}")
-        self._plan_numbers.clear()
+        self._forget_plan()
         result["journal"] = path.name
         result["trade_id"] = journals.read_journal(path)["trade_id"]
         return result
@@ -483,7 +593,7 @@ class ToolRunner:
             realised_pnl=realised_pnl,
             rule_answers=rule_answers,
         )
-        self._plan_numbers.clear()
+        self._forget_plan()
         outcome = closed["result"]
         source = "from your platform" if realised_pnl is not None else "calculated, estimate"
         console.show(
@@ -666,17 +776,18 @@ class ToolRunner:
     def _tool_save_instrument(
         self,
         symbol,
-        name,
         quote_currency,
         contract_multiplier,
         tick_size,
         margin,
+        name=None,
         commission=0,
         slippage_ticks=0,
         exchange=None,
     ) -> dict:
         account = self._required_account()
         contract_multiplier = self._stated_number("contract_multiplier", contract_multiplier)
+        name = name or str(symbol).upper()
         tick_size = self._stated_number("tick_size", tick_size)
         margin = self._stated_number("margin", margin)
         if commission:
@@ -705,4 +816,13 @@ class ToolRunner:
             exchange=exchange,
         )
         console.show(f"Saved {saved['symbol']}.")
-        return {"saved": True}
+        self.pending_instrument = None
+        plan = self.pending_plan
+        if not plan or plan["symbol"] not in (None, saved["symbol"]):
+            return {"saved": True}
+        # The plan was waiting for this instrument, so size it now.
+        try:
+            resumed = {**plan, "symbol": saved["symbol"]}
+            return {**self._tool_plan_trade(**resumed), "saved": True}
+        except (ValueError, LookupError, RuntimeError, OSError) as error:
+            return {"saved": True, "error": str(error)}

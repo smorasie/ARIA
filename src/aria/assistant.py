@@ -12,6 +12,7 @@ from typing import Literal
 
 from aria import account_repository as accounts
 from aria import account_scope, console, dashboard, insight_questions, insight_report, periods
+from aria import instrument_text
 from aria import journal as journals
 from aria import prompts, rule_book, rule_text
 from aria.tools import TOOL_SCHEMAS, ToolRunner
@@ -34,8 +35,9 @@ user to open or close a position. The decision is always theirs.
 - You never do trading calculations yourself. Use the tools. Python does the maths.
 - Use a tool when the user wants to size a position, set up their account, save an \
 instrument, record a closed trade, or look at a journal.
-- Never guess a price, time, amount or size. If something is missing, ask for it in \
-plain English.
+- Never guess a price, time, amount or size. If something is missing, ask only for \
+what is missing, in plain English. Ignore extra details a tool doesn't take; never \
+ask the user to send a message again without them.
 - Never ask for exchange rates. The tools ask the user directly when one is needed.
 - When a tool result says shown_to_user, the user has already seen the figures. Do not \
 repeat or recalculate them; add a brief comment at most.
@@ -367,6 +369,8 @@ def _result_reply(result_text: str) -> str | None:
         result = json.loads(result_text)
     except ValueError:
         return None
+    if isinstance(result, dict) and result.get("needs_instrument"):
+        return result["needs_instrument"]
     if not isinstance(result, dict) or not result.get("shown_to_user"):
         return None
     if result.get("report"):
@@ -638,6 +642,29 @@ class Conversation:
             return "OK, I've left your details as they were."
         return f"I couldn't save that: {result.get('error')}"
 
+    def _instrument_details(self, text: str) -> str | None:
+        """Take instrument details straight from the message, without the model."""
+        runner = self.runner
+        waiting = runner.pending_instrument or runner.pending_plan or {}
+        details = instrument_text.read(
+            text,
+            waiting.get("symbol"),
+            runner.missing_instrument_fields() if waiting else None,
+        )
+        if details is None:
+            return None
+        result = runner.add_instrument_details(details)
+        if result is None:
+            return self._reply(runner.instrument_request(details["symbol"]))
+        if reply := _result_reply(result):
+            return self._reply(reply)
+        outcome = json.loads(result)
+        if outcome.get("error"):
+            return self._reply(f"I couldn't do that: {outcome['error']}")
+        if outcome.get("declined"):
+            return self._reply("OK, I've left that as it was.")
+        return self._reply(f"{details['symbol']} is saved.")
+
     def _record_closed_trade(self, text: str) -> str | None:
         """Extract closing details with forced JSON; notes come straight from the user."""
         message = self._request(
@@ -804,6 +831,12 @@ class Conversation:
             return reply
         if key and is_not_taken_statement(text) and journals.planned_journals(key):
             return self._answer_from_tool("mark_not_taken", self._not_taken_arguments(text))
+        if key and (result := self.runner.resume_with_symbol(text)):
+            if reply := _result_reply(result):
+                return self._reply(reply)
+            return self._reply(f"I couldn't do that: {json.loads(result).get('error')}")
+        if key and (reply := self._instrument_details(text)):
+            return reply
         if is_report_request(text):
             return self._answer_from_tool("show_performance", {"period": text})
         if looks_like_closed_trade(text):

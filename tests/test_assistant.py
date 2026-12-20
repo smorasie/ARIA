@@ -591,9 +591,10 @@ def test_new_account_needs_all_details(workspace, answers):
 def test_unknown_instrument_lists_what_is_saved(ready, answers):
     model = ScriptedModel(_call("plan_trade", **{**PLAN_ARGS, "symbol": "DAX"}), _say("?"))
 
-    assistant.Conversation(model).send(PLAN_TEXT)
+    reply = assistant.Conversation(model).send(PLAN_TEXT.replace("TEST", "DAX"))
 
-    assert _results(model)[0]["saved_instruments"] == ["TEST"]
+    assert "For DAX I still need" in reply
+    assert "Already saved: TEST" in reply
 
 
 def test_unknown_tool_and_bad_arguments_are_reported(workspace, answers):

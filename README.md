@@ -262,6 +262,10 @@ Look at last month. Which strategy worked best, and when?
 My account is 10500 now
 ```
 
+If an instrument isn't saved yet, ARIA keeps your plan and asks only for what is missing.
+Send the details as plain words or pasted JSON; extra fields are ignored, and the name is
+optional. The plan is sized as soon as the instrument is saved.
+
 The model only talks. Python does all the calculations, refuses figures you did not
 state, and asks you to confirm before anything is saved. **A trade isn't saved until you
 see a `Journal created` or `Trade closed` line.**
