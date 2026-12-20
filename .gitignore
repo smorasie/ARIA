@@ -29,3 +29,6 @@ venv/
 node_modules/
 dist/
 build/
+
+# handoff notes (local only)
+/LAST.md
