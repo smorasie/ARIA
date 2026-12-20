@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 
 from aria import account_repository as accounts
-from aria import console, prompts, rule_book
+from aria import console, forex, prompts, rule_book
 from aria import journal as journals
 
 
@@ -24,7 +24,7 @@ def _choose(trade_id: str | None, account_id: str, symbol: str | None) -> str | 
     for item in live:
         console.show(
             f"  {item['trade_id']}  {item['instrument']['symbol']}  {item['plan']['direction']}, "
-            f"{item['execution']['quantity']} contract(s)"
+            f"{forex.size_text(item, item['execution']['quantity'])}"
         )
     return prompts.ask_optional("Trade ID to close")
 
@@ -48,14 +48,19 @@ def close_position(
     console.show(
         f"\nClosing {trade_id} in {accounts.display_name(account)}: "
         f"{journal['instrument']['symbol']} {plan['direction']}"
-        + (f", {execution['quantity']} contract(s)" if live else " (still a plan)")
+        + (f", {forex.size_text(journal, execution['quantity'])}" if live else " (still a plan)")
     )
 
     entry = execution.get("actual_entry") if live else None
     if entry is None:
         entry = prompts.ask_number("Opening price")
     exit_price = prompts.ask_number("Closing price")
-    quantity = execution.get("quantity") if live else prompts.ask_quantity()
+    if live:
+        quantity = execution.get("quantity")
+    elif forex.is_forex(journal):
+        quantity = prompts.ask_with_default("Units or lots", forex.parse_size)
+    else:
+        quantity = prompts.ask_quantity()
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     opened_at = journals.trade_times(journal)[0] if live else None
     if opened_at is None:
@@ -73,11 +78,12 @@ def close_position(
     pnl = prompts.ask_optional_number(f"Realised P&L in {currency} from your platform")
     rate = None
     if pnl is None:
-        rate = prompts.resolve_rate(journal["instrument"]["quote_currency"], currency)
+        rate = forex.close_rate(journal, exit_price)
     notes = prompts.ask_bullets("Final thoughts")
     rule_answers = rule_book.ask_at_close(account, journal)
     console.show(
-        f"\n{trade_id}: in at {entry:g}, out at {exit_price:g}, {quantity} contract(s), "
+        f"\n{trade_id}: in at {entry:g}, out at {exit_price:g}, "
+        f"{forex.size_text(journal, quantity)}, "
         f"{opened_at:%H:%M} to {closed_at:%H:%M} UTC"
     )
     if not prompts.confirm_for_account(

@@ -266,6 +266,12 @@ If an instrument isn't saved yet, ARIA keeps your plan and asks only for what is
 Send the details as plain words or pasted JSON; extra fields are ignored, and the name is
 optional. The plan is sized as soon as the instrument is saved.
 
+**Forex.** Name any pair of ISO 4217 currencies, such as EURUSD or GBP/JPY; nothing has to be
+saved. Size is in units of the first currency (100,000 is a lot). Risk and results are in the
+account's currency. ARIA asks for an exchange rate only when your currency isn't in the pair.
+Leverage is 30:1 for pairs of major currencies and 20:1 for others. Say `spread 1.2` pips, or use
+`--spread`, to include it in the risk.
+
 **Live positions.** A plan is only an idea. When you open the position, say `go live
 <trade ID>` or run `aria live`. ARIA asks how many contracts you opened, at what price and
 when, with the planned values as defaults. One account can't

@@ -597,10 +597,17 @@ class ToolRunner:
         # A live position's size and opening time are known, so they aren't asked for.
         # A single time in the message is the closing time, not the opening one.
         said = self._user_text[-1] if self._user_text else ""
-        if live and (contracts is None or float(contracts) not in self._user_numbers):
+        if live and (
+            forex.is_forex(journal)
+            or contracts is None
+            or float(contracts) not in self._user_numbers
+        ):
             contracts = journal["execution"]["quantity"]
         else:
             contracts = self._stated_number("contracts", contracts)
+            # "0.5 lots" is a size in units for a currency pair.
+            if forex.is_forex(journal) and re.search(r"\blots?\b", said):
+                contracts = forex.parse_size(f"{contracts} lots")
         if opened_at is None or len(_TIME_PATTERN.findall(said)) > 1:
             opened_at = self._stated_time("opening_time", opening_time, date)
         closed_at = self._stated_time("closing_time", closing_time, date)
@@ -623,7 +630,7 @@ class ToolRunner:
             f"{journal['plan']['direction']}):\n"
             f"  Opened {opened_at:%H:%M} UTC at {opening_price}\n"
             f"  Closed {closed_at:%H:%M} UTC at {closing_price}\n"
-            f"  Contracts: {contracts}"
+            f"  Size: {forex.size_text(journal, contracts)}"
         )
         if realised_pnl is not None:
             console.show(f"  Platform P&L: {realised_pnl:.2f} {currency}")
@@ -633,7 +640,7 @@ class ToolRunner:
             cleaned_notes = prompts.ask_bullets("Final thoughts")
         rate = None
         if realised_pnl is None:
-            rate = prompts.resolve_rate(journal["instrument"]["quote_currency"], currency)
+            rate = forex.close_rate(journal, closing_price)
         rule_answers = rule_book.ask_at_close(account, journal)
         if not prompts.confirm_for_account(
             f"Save this to the journal for {accounts.display_name(account)}?", account

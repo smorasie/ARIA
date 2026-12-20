@@ -203,6 +203,8 @@ def move_to_live(
     trade_id: str | None, account_id: str | None = None, opened: str | None = None
 ) -> str | None:
     """Turn a plan into a live position after a yes. Return its ID, or ``None``."""
+    from aria import forex  # it imports this module
+
     if trade_id is None:
         hidden = {account["account_key"] for account in accounts.archived_accounts()}
         planned = [
@@ -250,7 +252,10 @@ def move_to_live(
         "Confirm what you actually did; Enter keeps the value in brackets."
     )
     # What was planned is only a suggestion: the platform may show something else.
-    quantity = ask_with_default("Contracts opened", _whole_number, f"{planned}")
+    if forex.is_forex(journal):
+        quantity = ask_with_default("Units or lots opened", forex.parse_size, f"{planned}")
+    else:
+        quantity = ask_with_default("Contracts opened", _whole_number, f"{planned}")
     actual_entry = ask_with_default("Opening price", _price, f"{price:g}" if price else None)
     opened_at = ask_with_default(
         "Opening time UTC (HH:MM)",
@@ -260,11 +265,11 @@ def move_to_live(
     margin = journals.margin_of(journal, quantity) or 0
     console.show(
         f"\nTrade {trade_id}: {journal['instrument']['symbol']} {plan['direction']}, "
-        f"{quantity} contract(s) at {actual_entry:g}, opened {opened_at:%H:%M} UTC, "
+        f"{forex.size_text(journal, quantity)} at {actual_entry:g}, opened {opened_at:%H:%M} UTC, "
         f"margin {margin:,.2f} {account['account_currency']}"
     )
     if quantity > planned:
-        console.show(f"Note: that is more than the {planned} contract(s) planned.")
+        console.show(f"Note: that is more than the {forex.size_text(journal, planned)} planned.")
     question = f"Make this a live position in {accounts.display_name(account)}?"
     if shortfall := journals.margin_shortfall(account, margin):
         raise journals.JournalStateError(shortfall)
@@ -285,6 +290,8 @@ def move_to_live(
 
 def move_back_to_plan(trade_id: str | None, account_id: str | None = None) -> str | None:
     """Turn a live position back into a plan after a yes. Return its ID, or ``None``."""
+    from aria import forex  # it imports this module
+
     if trade_id is None:
         hidden = {account["account_key"] for account in accounts.archived_accounts()}
         live = [
@@ -320,7 +327,7 @@ def move_back_to_plan(trade_id: str | None, account_id: str | None = None) -> st
         )
     console.show(
         f"\nTrade {trade_id}: {journal['instrument']['symbol']} {journal['plan']['direction']}, "
-        f"{journal['execution'].get('quantity')} contract(s). Its opening details will be "
+        f"{forex.size_text(journal, journal['execution'].get('quantity'))}. Its opening details will be "
         "cleared. This changes only ARIA's record, not anything at your broker."
     )
     if not confirm_for_account(

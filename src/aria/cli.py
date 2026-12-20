@@ -420,7 +420,7 @@ def _close(args) -> int:
     currency = journal["instrument"]["account_currency"]
     print(
         f"Closing {trade_id} in {accounts.display_name(account)}: {journal['instrument']['symbol']} {plan['direction']}, "
-        f"planned {plan['risk']['planned_position_size']} contract(s)"
+        f"planned {forex.size_text(journal, plan['risk']['planned_position_size'])}"
     )
 
     date = journal["metadata"]["date"]
@@ -435,7 +435,12 @@ def _close(args) -> int:
     if args.quantity is not None:
         quantity = args.quantity
     else:
-        quantity = journal["execution"]["quantity"] if live else prompts.ask_quantity()
+        if live:
+            quantity = journal["execution"]["quantity"]
+        elif forex.is_forex(journal):
+            quantity = prompts.ask_with_default("Units or lots", forex.parse_size)
+        else:
+            quantity = prompts.ask_quantity()
     # Check everything before asking for notes, so a typo never loses them.
     opened_at = (
         journals.parse_utc_time(args.opened, date)
@@ -455,9 +460,7 @@ def _close(args) -> int:
     rate = None
     if pnl is None:
         # P&L is reported in home currency, so it needs a current rate.
-        rate = prompts.resolve_rate(
-            journal["instrument"]["quote_currency"], currency, args.rate
-        )
+        rate = forex.close_rate(journal, exit_price, args.rate)
     notes = prompts.ask_bullets("Final thoughts")
     followed_plan = prompts.ask_yes_no("Did you follow the plan?")
     rule_answers = rule_book.ask_at_close(account, journal)

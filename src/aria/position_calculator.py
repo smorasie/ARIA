@@ -85,8 +85,9 @@ def _decimal(value) -> Decimal:
 
 def _floor_to_step(value: Decimal, step: Decimal) -> int | float:
     """Round down to a whole number of size steps."""
-    # The small allowance absorbs a repeating decimal such as 1 / 3 * 3.
-    steps = (value / step + Decimal("1e-12")).to_integral_value(rounding=ROUND_FLOOR)
+    # The small allowance absorbs a repeating decimal such as 1 / 3 * 3, and the float
+    # error in a rate such as 1 / 1.259.
+    steps = (value / step + Decimal("1e-9")).to_integral_value(rounding=ROUND_FLOOR)
     units = steps * step
     return int(units) if units == units.to_integral_value() else float(units)
 

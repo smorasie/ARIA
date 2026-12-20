@@ -2,6 +2,7 @@
 
 import re
 
+from aria import forex
 from aria import journal as journals
 
 _ASK = (
@@ -56,7 +57,7 @@ def _line(journal: dict) -> str:
     entry = f"entry {price:g}" if price else f"planned entry {plan['entry']['planned_price']:g}"
     text = (
         f"{journal['trade_id']}  {journal['instrument']['symbol']} {plan['direction']}, "
-        f"{size} contract(s), {entry}, stop {plan['stop']['price']:g}, "
+        f"{forex.size_text(journal, size)}, {entry}, stop {plan['stop']['price']:g}, "
         f"target {plan['target']['price']:g}"
     )
     opened = journals.trade_times(journal)[0]
