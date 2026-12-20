@@ -5,7 +5,7 @@ import json
 import pytest
 
 from aria import account_repository as accounts
-from aria import cli
+from aria import cli, rule_text
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
@@ -112,3 +112,9 @@ def test_each_account_keeps_its_own_risk(folder, monkeypatch):
 
     assert size(paper) == (10, 1000)
     assert size(live) == (1, 100)
+
+
+@pytest.mark.parametrize("currency", ["CHF", "JPY", "PLN", "USD"])
+def test_money_rules_understand_any_currency_code(currency):
+    draft = rule_text.parse(f"max daily loss 500 {currency}", [], [])
+    assert draft.params == {"unit": "money", "limit": 500, "currency": currency}
