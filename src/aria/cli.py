@@ -368,6 +368,13 @@ def _live(args) -> int:
     return 0
 
 
+def _back_to_plan(args) -> int:
+    key = accounts.find_account(args.account)["account_key"] if args.account else None
+    trade_id = prompts.move_back_to_plan(args.trade_id, key)
+    print(f"Trade {trade_id} is a plan again." if trade_id else "Nothing was changed.")
+    return 0
+
+
 def _choose_open_trade(args, *, include_live: bool = False) -> str:
     chosen = accounts.find_account(args.account) if args.account else None
     hidden = {account["account_key"] for account in accounts.archived_accounts()}
@@ -807,6 +814,12 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("trade_id", nargs="?")
     live.add_argument("--opened", help="HH:MM or YYYY-MM-DD HH:MM, UTC; default now")
     live.set_defaults(handler=_live)
+
+    back = commands.add_parser(
+        "back-to-plan", parents=[scoped], help="undo going live by mistake"
+    )
+    back.add_argument("trade_id", nargs="?")
+    back.set_defaults(handler=_back_to_plan)
 
     close = commands.add_parser("close", parents=[scoped], help="record the result of a trade")
     close.add_argument("trade_id", nargs="?")

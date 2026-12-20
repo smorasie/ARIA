@@ -305,3 +305,39 @@ def test_fewer_contracts_can_fit_and_a_corrected_balance_unblocks(folder, monkey
     accounts.update_account(account_key=account["account_key"], account_size=12_000)
 
     assert _say(account, f"go live {trade}") == f"Trade {trade} is now live."
+
+
+@pytest.mark.parametrize(
+    "text", ["back to plan {}", "move {} back to plan", "back to plan", "put {} back to plans"]
+)
+def test_a_live_position_can_go_back_to_plan_and_live_again(folder, text):
+    account = _account()
+    trade = _plan(account)
+    journals.go_live(trade, opened_at=NOW, quantity=1, actual_entry=6851)
+
+    assert _say(account, text.format(trade)) == f"Trade {trade} is a plan again."
+
+    execution = journals.load_journal(trade)["execution"]
+    assert execution["status"] == "planned"
+    assert execution["quantity"] is execution["opened_at"] is execution["actual_entry"] is None
+    assert journals.live_margin(account["account_key"]) == 0
+    _say(account, f"go live {trade}")
+    assert _status(trade) == "live"
+
+
+def test_enter_leaves_a_live_account_position_alone(folder, monkeypatch):
+    account = _account()
+    trade = _plan(account)
+    journals.go_live(trade, opened_at=NOW)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+
+    assert _say(account, f"back to plan {trade}") == "Nothing was changed."
+    assert _status(trade) == "live"
+
+
+def test_only_a_live_position_can_go_back(folder):
+    account = _account()
+    trade = _plan(account)
+
+    assert "not a live position" in _say(account, f"back to plan {trade}")
+    assert cli.main(["back-to-plan", trade]) == 1

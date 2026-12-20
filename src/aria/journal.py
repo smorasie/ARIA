@@ -524,6 +524,21 @@ def go_live(
     return journal
 
 
+@write_lock()
+def back_to_plan(trade_id: str) -> dict:
+    """Undo going live: the trade is a plan again, with nothing recorded as opened."""
+    path = journal_path(trade_id)
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    status = journal["execution"]["status"]
+    if status != STATUS_LIVE:
+        raise JournalStateError(f"Trade {trade_id} is '{status}', not a live position.")
+    journal["execution"].update(
+        status=STATUS_PLANNED, opened_at=None, quantity=None, actual_entry=None
+    )
+    _replace_file(path, journal)
+    return journal
+
+
 def require_no_opposite(journal: dict) -> None:
     """Refuse a position against one already live on this instrument and account."""
     symbol = journal["instrument"]["symbol"]

@@ -324,6 +324,12 @@ _GO_LIVE_COMMAND = re.compile(
     rf"(?: at (?P<time>\d{{1,2}}:\d{{2}}))?[.!]?",
     re.IGNORECASE,
 )
+_BACK_TO_PLAN_COMMAND = re.compile(
+    rf"(?:please )?(?:(?:move|put|set|send)(?: (?:the|my|this))?(?: position| trade)?"
+    rf"(?: (?P<first>{journals.TRADE_ID}))? )?back to (?:a )?plans?"
+    rf"(?: (?P<second>{journals.TRADE_ID}))?[.!]?",
+    re.IGNORECASE,
+)
 _SLASH_COMMAND = re.compile(r"/[a-z]+(?:\s.*)?", re.IGNORECASE)
 ACCOUNT_COMMANDS = ("/accounts", "/archive", "/restore", "/reset")
 ADMIN_REPLY = (
@@ -839,6 +845,17 @@ class Conversation:
                     match["first"] or match["second"], key, match["time"]
                 )
                 reply = f"Trade {trade_id} is now live." if trade_id else "Nothing was changed."
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if match := _BACK_TO_PLAN_COMMAND.fullmatch(text.strip()):
+            try:
+                if key is None:
+                    raise accounts.AccountNotFoundError("Set up an account first.")
+                trade_id = prompts.move_back_to_plan(match["first"] or match["second"], key)
+                reply = (
+                    f"Trade {trade_id} is a plan again." if trade_id else "Nothing was changed."
+                )
             except (ValueError, LookupError, RuntimeError, OSError) as error:
                 reply = str(error)
             return self._reply(reply)

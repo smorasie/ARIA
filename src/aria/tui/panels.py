@@ -159,6 +159,8 @@ def performance_panel(data: analysis.JournalData, account: dict | None) -> Text:
 def plans_panel(account: dict | None) -> Text:
     """Live positions first, then the plans not yet opened."""
     live = _waiting_list("LIVE POSITIONS", account, journals.live_journals, "None open.")
+    if "None open." not in live.plain and account is not None:
+        live.append("\nIn chat: back to plan <trade ID>", style=DIM)
     plans = _waiting_list("OPEN PLANS", account, journals.planned_journals, "None waiting.")
     if account is not None and plans.plain.count("\n"):
         if "None waiting." not in plans.plain:

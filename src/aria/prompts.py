@@ -283,6 +283,54 @@ def move_to_live(
     return trade_id
 
 
+def move_back_to_plan(trade_id: str | None, account_id: str | None = None) -> str | None:
+    """Turn a live position back into a plan after a yes. Return its ID, or ``None``."""
+    if trade_id is None:
+        hidden = {account["account_key"] for account in accounts.archived_accounts()}
+        live = [
+            journal
+            for journal in journals.live_journals(account_id)
+            if journals.account_id_of(journal) not in hidden
+        ]
+        if not live:
+            raise journals.JournalNotFoundError("There are no live positions to move back.")
+        if len(live) == 1:
+            trade_id = live[0]["trade_id"]
+        else:
+            console.show("Live positions")
+            for journal in live:
+                console.show(
+                    f"  {journal['trade_id']}  {journal['instrument']['symbol']}  "
+                    f"{journal['plan']['direction']}"
+                )
+            trade_id = ask_optional("Trade ID to move back to plan")
+            if trade_id is None:
+                return None
+    journal = journals.load_journal(trade_id)
+    if account_id is not None:
+        journals.require_account(journal, account_id)
+    _refuse_archived(journal)
+    owner = journals.account_id_of(journal)
+    if not owner:
+        journals.require_account(journal, "")
+    account = accounts.validate_account(owner)
+    if journal["execution"]["status"] != journals.STATUS_LIVE:
+        raise journals.JournalStateError(
+            f"Trade {trade_id} is '{journal['execution']['status']}', not a live position."
+        )
+    console.show(
+        f"\nTrade {trade_id}: {journal['instrument']['symbol']} {journal['plan']['direction']}, "
+        f"{journal['execution'].get('quantity')} contract(s). Its opening details will be "
+        "cleared. This changes only ARIA's record, not anything at your broker."
+    )
+    if not confirm_for_account(
+        f"Move it back to plans in {accounts.display_name(account)}?", account
+    ):
+        return None
+    journals.back_to_plan(trade_id)
+    return trade_id
+
+
 def confirm_journal_deletion(
     trade_id: str | None, account_id: str | None = None
 ) -> str | None:
