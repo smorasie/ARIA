@@ -14,6 +14,7 @@ from aria import account_repository as accounts
 from aria import account_scope, console, dashboard, insight_questions, insight_report, periods
 from aria import instrument_text
 from aria import journal as journals
+from aria import positions
 from aria import prompts, rule_book, rule_text
 from aria.tools import TOOL_SCHEMAS, ToolRunner
 
@@ -43,6 +44,7 @@ ask the user to send a message again without them.
 repeat or recalculate them; add a brief comment at most.
 - If a tool returns an error, explain it simply or ask for what is needed.
 - Never work out statistics yourself. Use show_performance.
+- Never state live positions or open plans from memory. Use get_status.
 - For past or closed trades, use list_trades, then get_journal for one trade's \
 details. get_status only lists plans that are still waiting to be closed.
 - If a journal field is empty or null, say it was not recorded. Never fill the gap.
@@ -839,6 +841,8 @@ class Conversation:
                 reply = f"Trade {trade_id} is now live." if trade_id else "Nothing was changed."
             except (ValueError, LookupError, RuntimeError, OSError) as error:
                 reply = str(error)
+            return self._reply(reply)
+        if key and (reply := positions.answer(text, key)):
             return self._reply(reply)
         if is_decision_question(text):
             self.messages.append({"role": "assistant", "content": DECISION_REPLY})

@@ -237,3 +237,40 @@ def test_closing_in_chat_keeps_the_recorded_opening_price(folder, monkeypatch):
 
     execution = journals.load_journal(live)["execution"]
     assert (execution["status"], execution["actual_entry"]) == ("closed", 6851)
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["live positions?", "can you show me live positions", "aria live", "open positions",
+     "what are my live trades?", "do I have any positions?", "show me my open plans"],
+)
+def test_every_live_position_is_listed_from_the_journals(folder, question):
+    account = _account()
+    first, second = _plan(account), _plan(account, symbol="NQ", minute=1)
+    journals.go_live(first, opened_at=NOW, quantity=1, actual_entry=6851)
+    journals.go_live(second, opened_at=NOW)
+
+    reply = _say(account, question)
+
+    assert "Live positions: 2" in reply
+    assert f"{first}  MES long, 1 contract(s), entry 6851" in reply
+    assert f"{second}  NQ long, 2 contract(s)" in reply
+
+
+@pytest.mark.parametrize("question", ["can you show me postion {}", "show position {}", "{}"])
+def test_one_position_is_shown_by_its_id(folder, question):
+    account = _account()
+    trade = _plan(account)
+    _plan(account, symbol="NQ", minute=1)
+
+    reply = _say(account, question.format(trade))
+
+    assert reply.startswith(f"Open plan: {trade}  MES long")
+    assert "NQ" not in reply
+
+
+def test_another_accounts_trade_is_not_shown(folder):
+    us, other = _account(), _account("EU")
+    trade = _plan(other)
+
+    assert "another account" in _say(us, f"show position {trade}")

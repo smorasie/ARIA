@@ -429,6 +429,8 @@ class ToolRunner:
                     "trade_id": journal["trade_id"],
                     "symbol": journal["instrument"]["symbol"],
                     "direction": journal["plan"].get("direction"),
+                    "contracts": journal["execution"].get("quantity"),
+                    "entry": journal["execution"].get("actual_entry"),
                 }
                 for journal in (journals.live_journals(key) if key else [])
             ],
