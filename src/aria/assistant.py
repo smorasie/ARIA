@@ -61,6 +61,8 @@ use the tool straight away. Never ask for something the user has already told yo
 {{"name": "tool_name", "arguments": {{...}}}}
 - "shorting" or "long" describes the direction; the tool works it out from the prices.
 - Never ask for the contract multiplier or tick size when planning a trade.
+- A currency pair such as EURUSD needs nothing saved: call plan_trade with it. Never \
+ask for its multiplier, tick size or margin.
 - Python shows the user the details and asks them to confirm before anything is saved. \
 So never read details back, never ask "is this correct?", and never say something is \
 saved or recorded unless a tool result says so.

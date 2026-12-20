@@ -17,6 +17,7 @@ from aria import account_repository as accounts
 from aria import analysis
 from aria import console
 from aria import exchange_rates as rates
+from aria import forex
 from aria import instrument_text
 from aria import instrument_repository as instruments
 from aria import journal as journals
@@ -66,7 +67,8 @@ TOOL_SCHEMAS = [
     ),
     _function(
         "plan_trade",
-        "Calculate a position size. Unless what_if is true, also create a journal file. "
+        "Calculate a position size for a futures symbol or a currency pair such as EURUSD. "
+        "Unless what_if is true, also create a journal file. "
         "Exchange rates are handled automatically; never ask for them.",
         {
             "symbol": {"type": "string"},
@@ -74,6 +76,7 @@ TOOL_SCHEMAS = [
             "stop": {"type": "number"},
             "target": {"type": "number"},
             "strategy": {"type": "string"},
+            "spread_pips": {"type": "number", "description": "Forex only, if the user gave it."},
             "what_if": {
                 "type": "boolean",
                 "description": "True when the user only wants to see the numbers.",
@@ -271,6 +274,10 @@ class ToolRunner:
         word = str(symbol or "").strip().casefold()
         if not word:
             return False
+        if pair := forex.as_pair(word):
+            # "eur/usd", "eur usd" and "eurusd" all name the pair.
+            typed = [re.sub(r"\b([a-z]{3})[/ -]([a-z]{3})\b", r"\1\2", said) for said in self._user_text]
+            return any(pair.casefold() in said for said in [*typed, *self._user_text])
         if word.upper() in [row["symbol"] for row in instruments.list_instruments()]:
             return True
         pattern = rf"(?<![\w-]){re.escape(word)}(?![\w-])"
@@ -280,7 +287,11 @@ class ToolRunner:
         """Size the waiting plan when the reply to "which instrument?" is just a symbol."""
         plan = self.pending_plan
         word = text.strip().strip(".\"'")
-        if not plan or plan["symbol"] or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,7}", word):
+        if not plan or plan["symbol"]:
+            return None
+        if pair := forex.as_pair(word):
+            return self.run("plan_trade", {**plan, "symbol": pair})
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,7}", word):
             return None
         saved = [row["symbol"] for row in instruments.list_instruments()]
         if not (word.isupper() or word.upper() in saved):
@@ -440,7 +451,7 @@ class ToolRunner:
         }
 
     def _tool_plan_trade(
-        self, entry, stop, target, symbol=None, strategy=None, what_if=False
+        self, entry, stop, target, symbol=None, strategy=None, what_if=False, spread_pips=0
     ) -> dict:
         entry = self._stated_plan_price("entry", entry)
         stop = self._stated_plan_price("stop", stop)
@@ -461,8 +472,9 @@ class ToolRunner:
                 f"stop {stop:g}, target {target:g}), so just send the symbol."
             )
             return {"error": "No instrument was named.", "needs_instrument": question}
+        pair = forex.as_pair(symbol)
         try:
-            instrument = instruments.get_instrument(symbol)
+            instrument = None if pair else instruments.get_instrument(symbol)
         except instruments.InstrumentNotFoundError as error:
             saved = [row["symbol"] for row in instruments.list_instruments()]
             symbol = instruments.normalize_symbol(symbol)
@@ -472,24 +484,27 @@ class ToolRunner:
                 "saved_instruments": saved,
                 "needs_instrument": self.instrument_request(symbol),
             }
-        if instrument["instrument_type"] != "futures":
-            raise ValueError("Only futures can be planned for now.")
-
-        rate = prompts.resolve_rate(
-            instrument["quote_currency"], account["account_currency"]
-        )
-        margin_rate = prompts.resolve_margin_rate(instrument, account["account_currency"])
-        data, summary = position_calculator(
-            account,
-            instrument,
-            {
-                "entry": entry,
-                "stop": stop,
-                "target": target,
-                "quote_to_account_rate": rate,
-                "margin_to_account_rate": margin_rate,
-            },
-        )
+        if pair:
+            spread = self._stated_number("spread_pips", spread_pips) if spread_pips else 0
+            data, summary = forex.plan(account, pair, entry, stop, target, spread_pips=spread)
+        else:
+            if instrument["instrument_type"] != "futures":
+                raise ValueError("Only futures and currency pairs can be planned.")
+            rate = prompts.resolve_rate(
+                instrument["quote_currency"], account["account_currency"]
+            )
+            margin_rate = prompts.resolve_margin_rate(instrument, account["account_currency"])
+            data, summary = position_calculator(
+                account,
+                instrument,
+                {
+                    "entry": entry,
+                    "stop": stop,
+                    "target": target,
+                    "quote_to_account_rate": rate,
+                    "margin_to_account_rate": margin_rate,
+                },
+            )
         console.show(f"\n### {accounts.display_name(account)}\n{summary}\n")
         margin_warning = journals.margin_warning(account, data["planned_margin"])
         if margin_warning:
@@ -832,6 +847,9 @@ class ToolRunner:
     ) -> dict:
         account = self._required_account()
         contract_multiplier = self._stated_number("contract_multiplier", contract_multiplier)
+        if pair := forex.as_pair(str(symbol)):
+            note = f"{pair} is a currency pair, so there is nothing to save. Just plan the trade."
+            return {"error": note, "ask_user": note}
         name = name or str(symbol).upper()
         tick_size = self._stated_number("tick_size", tick_size)
         margin = self._stated_number("margin", margin)

@@ -129,7 +129,7 @@ def build_planned_journal(
         "instrument": {
             "symbol": data["instrument"],
             "name": data["instrument_name"],
-            "base_currency": None,
+            "base_currency": data.get("base_currency"),
             "quote_currency": data["quote_currency"],
             "account_currency": data["account_currency"],
         },
@@ -163,7 +163,7 @@ def build_planned_journal(
                 "risk_percent": round(data["risk_percent"], 6),
                 "max_risk_account_currency": data["max_risk"],
                 "stop_distance": data["stop_distance_points"],
-                "stop_distance_pips": None,
+                "stop_distance_pips": data.get("stop_pips"),
                 "planned_position_size": contracts,
                 "planned_risk_quote_currency": round(
                     contracts * data["risk_per_contract_quote"], 2
@@ -174,7 +174,7 @@ def build_planned_journal(
             },
             "reward": {
                 "target_distance": data["reward_distance_points"],
-                "target_distance_pips": None,
+                "target_distance_pips": data.get("target_pips"),
                 "reward_per_unit_quote_currency": data[
                     "potential_reward_per_contract_quote"
                 ],

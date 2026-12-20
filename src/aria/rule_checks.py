@@ -50,6 +50,7 @@ class Facts:
     margin_limit: float | None
     reward_ratio: float | None
     answers: dict
+    forex: bool = False  # sized in units, so a limit on contracts doesn't apply
 
     @property
     def closed_day(self) -> date | None:
@@ -132,6 +133,7 @@ def facts(journal: dict, *, planning_at: datetime | None = None) -> Facts:
         margin_limit=_number(saved.get(f"margin_budget_{suffix}")),
         reward_ratio=_number(_part(journal, "plan", "reward", "risk_reward_ratio")),
         answers=_answers(journal),
+        forex=bool(_part(journal, "instrument", "base_currency")),
     )
 
 
@@ -195,11 +197,14 @@ def _one_trade(rule: Rule, trade: Facts) -> tuple[str, str] | None:
                 return None
             return _over(-trade.net, _limit(params, trade, trade.risk_limit), trade, "Loss")
         case "margin":
-            slack = 0.005 * (trade.size or 0) + _CENT
+            # Futures margin per contract is saved to the cent; per unit of forex isn't.
+            slack = _CENT if trade.forex else 0.005 * (trade.size or 0) + _CENT
             return _over(
                 trade.margin, _limit(params, trade, trade.margin_limit), trade, "Margin", slack
             )
         case "contracts":
+            if trade.forex:
+                return None
             if trade.size is None:
                 return UNKNOWN, "the contracts aren't recorded"
             if trade.size > limit:

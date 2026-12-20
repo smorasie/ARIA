@@ -11,6 +11,7 @@ from aria import account_admin, account_scope, account_setup
 from aria import analysis
 from aria import assistant
 from aria import exchange_rates as rates
+from aria import forex
 from aria import instrument_repository as instruments
 from aria import journal as journals
 from aria import dashboard, insight_questions, insight_report, journal_scan, periods, prompts
@@ -250,6 +251,8 @@ def _rate(args) -> int:
 
 
 def _instrument_add(args) -> int:
+    if pair := forex.as_pair(args.symbol):
+        raise ValueError(f"{pair} is a currency pair, so there is nothing to save. Just plan it.")
     margin_currency = args.margin_currency
     if margin_currency is None:
         margin_currency = _home_currency(args)
@@ -284,30 +287,38 @@ def _instrument_list(_args) -> int:
 
 def _plan(args) -> int:
     account = prompts.remind_if_account_is_old(_required(args))
-    instrument = instruments.get_instrument(args.symbol)
-    if instrument["instrument_type"] != "futures":
-        raise ValueError("Only futures can be planned from the terminal for now.")
+    pair = forex.as_pair(args.symbol)
+    instrument = None if pair else instruments.get_instrument(args.symbol)
+    if instrument and instrument["instrument_type"] != "futures":
+        raise ValueError("Only futures and currency pairs can be planned.")
+    if args.spread and not pair:
+        raise ValueError("--spread is for currency pairs.")
 
     entry = args.entry if args.entry is not None else prompts.ask_number("Entry")
     stop = args.stop if args.stop is not None else prompts.ask_number("Stop")
     target = args.target if args.target is not None else prompts.ask_number("Target")
-    rate = prompts.resolve_rate(
-        instrument["quote_currency"], account["account_currency"], args.rate
-    )
+    if pair:
+        data, summary = forex.plan(
+            account, pair, entry, stop, target, rate=args.rate, spread_pips=args.spread or 0
+        )
+    else:
+        rate = prompts.resolve_rate(
+            instrument["quote_currency"], account["account_currency"], args.rate
+        )
 
-    margin_rate = prompts.resolve_margin_rate(instrument, account["account_currency"])
+        margin_rate = prompts.resolve_margin_rate(instrument, account["account_currency"])
 
-    data, summary = position_calculator(
-        account,
-        instrument,
-        {
-            "entry": entry,
-            "stop": stop,
-            "target": target,
-            "quote_to_account_rate": rate,
-            "margin_to_account_rate": margin_rate,
-        },
-    )
+        data, summary = position_calculator(
+            account,
+            instrument,
+            {
+                "entry": entry,
+                "stop": stop,
+                "target": target,
+                "quote_to_account_rate": rate,
+                "margin_to_account_rate": margin_rate,
+            },
+        )
     print(f"\n### {accounts.display_name(account)}\n{summary}\n")
     if warning := journals.margin_warning(account, data["planned_margin"]):
         print(warning)
@@ -802,6 +813,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=_argument_number,
         help="home currency per 1 unit of the contract's currency",
     )
+    plan.add_argument("--spread", type=_argument_number, help="forex spread in pips")
     plan.add_argument("--strategy")
     plan.add_argument("--session")
     plan.add_argument("--notes", action="store_true", help="also ask for analysis notes")
