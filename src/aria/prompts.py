@@ -271,6 +271,18 @@ def resolve_rate(currency: str, home_currency: str, override=None) -> int | floa
         return value
 
 
+def resolve_margin_rate(instrument: dict, home_currency: str) -> int | float | None:
+    """Return the rate needed to convert a saved margin, or ``None`` if none is.
+
+    No extra rate is needed when the margin is in the home currency, or in the
+    contract's currency, whose rate is asked for anyway.
+    """
+    currency = instrument.get("initial_margin_currency")
+    if not currency or currency in (home_currency, instrument["quote_currency"]):
+        return None
+    return resolve_rate(currency, home_currency)
+
+
 ACCOUNT_REMINDER_AGE = timedelta(days=7)
 
 

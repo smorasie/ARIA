@@ -421,20 +421,34 @@ def futures_entry(
     return data, summary
 
 
-def _margin_arguments(account: dict, instrument: dict) -> dict:
-    """Return the calculator's margin argument for a saved or custom instrument."""
+def _margin_arguments(account: dict, instrument: dict, rate=None) -> dict:
+    """Return the calculator's margin argument for a saved or custom instrument.
+
+    An instrument is shared by accounts in different currencies, so a margin saved
+    in another currency is converted. ``rate`` is home currency per 1 unit of the
+    margin's currency; without it, a saved rate under 12 hours old is used.
+    """
     margin = instrument.get("initial_margin")
     if margin is None:
         return {"initial_margin_quote": instrument.get("initial_margin_quote")}
     currency = instrument.get("initial_margin_currency")
-    if currency == account.get("account_currency"):
+    home = account.get("account_currency")
+    if currency == home:
         return {"initial_margin_account": margin}
     if currency == instrument.get("quote_currency"):
         return {"initial_margin_quote": margin}
-    raise ValueError(
-        f"Margin is saved in {currency}, which is neither the home currency nor the "
-        "contract's currency. Save the instrument's margin again."
-    )
+    if not currency or not home:
+        raise ValueError("The margin's currency is unknown. Save the instrument's margin again.")
+    if rate is None:
+        rate = _fresh_rate(currency, home)
+    if rate is None:
+        raise ValueError(
+            f"A current exchange rate is needed: {home} per 1 {currency}, to convert "
+            "the margin. No rate under 12 hours old is saved."
+        )
+    _require_positive("margin_to_account_rate", rate)
+    _require_positive("initial_margin", margin)
+    return {"initial_margin_account": margin * rate}
 
 
 def position_calculator(account: dict, instrument: dict, trade: dict):
@@ -476,7 +490,7 @@ def position_calculator(account: dict, instrument: dict, trade: dict):
             instrument=instrument.get("symbol", "CUSTOM"),
             instrument_name=name or "Custom futures instrument",
             exchange=instrument.get("exchange") or "Custom",
-            **_margin_arguments(account, instrument),
+            **_margin_arguments(account, instrument, trade.get("margin_to_account_rate")),
         )
     raise ValueError("instrument type must be 'forex' or 'futures'.")
 

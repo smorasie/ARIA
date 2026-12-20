@@ -361,10 +361,17 @@ class ToolRunner:
         rate = prompts.resolve_rate(
             instrument["quote_currency"], account["account_currency"]
         )
+        margin_rate = prompts.resolve_margin_rate(instrument, account["account_currency"])
         data, summary = position_calculator(
             account,
             instrument,
-            {"entry": entry, "stop": stop, "target": target, "quote_to_account_rate": rate},
+            {
+                "entry": entry,
+                "stop": stop,
+                "target": target,
+                "quote_to_account_rate": rate,
+                "margin_to_account_rate": margin_rate,
+            },
         )
         console.show(f"\n### {accounts.display_name(account)}\n{summary}\n")
 

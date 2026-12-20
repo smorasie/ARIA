@@ -159,7 +159,7 @@ def test_futures_requires_exactly_one_margin_value():
 @pytest.mark.parametrize(
     ("margin_currency", "expected"), [("GBP", 900), ("EUR", 720), ("USD", None)]
 )
-def test_dispatcher_uses_saved_margin_currency(margin_currency, expected):
+def test_dispatcher_uses_saved_margin_currency(saved_rates, margin_currency, expected):
     row = {
         "symbol": "TEST", "instrument_type": "futures", "quote_currency": "EUR",
         "contract_multiplier": 1, "tick_size": 1, "initial_margin": 900,
@@ -168,7 +168,7 @@ def test_dispatcher_uses_saved_margin_currency(margin_currency, expected):
     trade = {"entry": 20_000, "stop": 20_020, "target": 19_950,
              "quote_to_account_rate": 0.8}  # fmt: skip
     if expected is None:
-        with pytest.raises(ValueError, match="neither"):
+        with pytest.raises(ValueError, match="GBP per 1 USD"):
             position_calculator(_account(currency="GBP"), row, trade)
         return
 

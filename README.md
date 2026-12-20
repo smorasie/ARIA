@@ -279,6 +279,10 @@ Each account has a home currency, and its journals and earnings are in that
 currency. Margin is entered in your home currency too. ARIA never looks up exchange
 rates: if a rate is missing or more than 12 hours old, it asks you for the current one.
 
+Accounts can have different home currencies and their own risk per trade. An instrument's
+margin is saved once; for an account in another currency ARIA converts it, asking for that
+rate if needed. To change one account's risk: `aria setup --account NAME --risk-percent 10`.
+
 ## Using commands
 
 Everything can also be done with commands, without Ollama.
