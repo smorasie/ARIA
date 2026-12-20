@@ -341,3 +341,29 @@ def test_only_a_live_position_can_go_back(folder):
 
     assert "not a live position" in _say(account, f"back to plan {trade}")
     assert cli.main(["back-to-plan", trade]) == 1
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["my live positions", "my live position", "live position", "positions", "and my open trades?",
+     "ok, what positions do I have now", "what do I have open?"],
+)
+def test_short_ways_of_asking_never_reach_the_model(folder, question):
+    account = _account()
+    journals.go_live(_plan(account), opened_at=NOW)
+
+    assert "Live positions: 1" in _say(account, question)
+
+
+def test_a_made_up_position_from_the_model_is_replaced(folder):
+    account = _account()
+    journals.go_live(_plan(account), opened_at=NOW)
+
+    class Inventing(NoModel):
+        def chat(self, *args, **kwargs):
+            return {"content": "You have 1 live position: GBPEUR (short, 2 contracts)."}
+
+    conversation = assistant.Conversation(Inventing(), ToolRunner(account["account_key"]))
+    reply = conversation.send("anything on?")
+
+    assert "MES long" in reply and "GBPEUR" not in reply

@@ -890,6 +890,9 @@ class Conversation:
                 reply = (message.get("content") or "").strip()
                 if _UNKNOWN_CALL.fullmatch(reply):
                     reply = UNKNOWN_ACTION  # a tool the model made up, shown as raw JSON
+                # The model once reported a position it had invented.
+                if key and positions.CLAIM.search(reply):
+                    reply = positions.listing(key)
                 self.messages.append({"role": "assistant", "content": reply})
                 # A model can claim a change it never made, so check before showing it.
                 if not saved_this_turn:

@@ -6,14 +6,25 @@ from aria import journal as journals
 
 _ASK = (
     r"(?:(?:can|could|would) you )?(?:please )?"
-    r"(?:(?:show|list|view|display|see|check)(?: me)?|what(?: are|'s| is| about)?|which are"
-    r"|do i have|have i got|how many|any|aria)?"
+    r"(?:(?:show|list|view|display|see|check)(?: me)?|what(?: are|'s| is| about)?)?"
 )
-_LIST = re.compile(
-    rf"{_ASK}(?: (?:all|my|the|any|are|of))*"
-    r" ?(?:(?:live|open|current)(?: and (?:live|open))? (?:pos\w*|trades?|plans?)"
-    r"|(?:open )?plans|pos(?:i?ti?|t)ons?|live)"
-    r"(?: (?:are|do i have|have i got|open|live|now|right now|please))*\s*[?.!]*",
+# Any mention of what's open. Missing one lets the model answer from memory.
+_ABOUT = re.compile(
+    r"\b(?:positions?|postions?|posistions?|open plans?|(?:live|open) (?:trades?|plans?)"
+    r"|aria live)\b|\bwhat(?:'s| is| do i have) (?:open|live)\b",
+    re.IGNORECASE,
+)
+# Messages that ask for something to be done, or about sizing and results, not what's open.
+_NOT_A_LOOK = re.compile(
+    r"\b(?:close[ds]?|closing|exit(?:ed)?|got (?:out|in)|stopped|go(?:ing)? live|back to|delete"
+    r"|skip|not tak\w*|didn'?t|move|size|sizing|entry|stop|target|risk|rules?|add|save|plan a"
+    r"|best|win|results?|performance|insights?|stats|should|why|what is a)\b",
+    re.IGNORECASE,
+)
+# A reply from the model that states what is open, which only the journals can know.
+CLAIM = re.compile(
+    r"\b(?:you (?:have|'ve got|currently have|hold)|there (?:is|are))\b[^.\n]*"
+    r"\b(?:live|open)\b[^.\n]*\b(?:positions?|trades?|plans?)\b",
     re.IGNORECASE,
 )
 _ONE = re.compile(
@@ -27,7 +38,8 @@ def answer(text: str, account_id: str) -> str | None:
     words = " ".join(text.split())
     if match := _ONE.fullmatch(words):
         return _one(match["id"], account_id)
-    return _all(account_id) if _LIST.fullmatch(words) else None
+    asks = _ABOUT.search(words) and not _NOT_A_LOOK.search(words) and not re.search(r"\d", words)
+    return listing(account_id) if asks else None
 
 
 def _line(journal: dict) -> str:
@@ -47,7 +59,7 @@ def _line(journal: dict) -> str:
     return text
 
 
-def _all(account_id: str) -> str:
+def listing(account_id: str) -> str:
     lines = []
     for title, found in (
         ("Live positions", journals.live_journals(account_id)),
