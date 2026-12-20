@@ -3,9 +3,11 @@
 If that minute's ID is taken, the next plan gets YYMMDD-HHMM.2, then .3 and so on, so
 an ID means one trade across every account. ``metadata.account_id`` names the account.
 
-A journal is created as ``planned`` when a position is sized. It becomes ``closed``
-when the trade's results are recorded, or ``not_taken`` if the user decides against
-the trade. All times are UTC.
+A journal is created as ``planned`` when a position is sized. It becomes ``live`` once
+the user says the position is open, ``closed`` when the trade's results are recorded
+(from either of those), or ``not_taken`` if the user decides against a plan. ``live``
+here is a state of one trade, not a live account: paper accounts have them too. One
+account can't hold a long and a short live on the same instrument. All times are UTC.
 """
 
 import fcntl
@@ -23,6 +25,9 @@ from aria.paths import DATA_DIR
 JOURNAL_DIR = DATA_DIR
 
 STATUS_PLANNED = "planned"
+STATUS_LIVE = "live"
+# Trades that still await a result.
+UNCLOSED = (STATUS_PLANNED, STATUS_LIVE)
 STATUS_CLOSED = "closed"
 STATUS_NOT_TAKEN = "not_taken"
 
@@ -378,17 +383,26 @@ def journal_paths() -> list[Path]:
 
 
 def planned_journals(account_id: str | None = None) -> list[dict]:
-    """Return journals waiting to be closed, oldest first; for one account if given.
+    """Return plans not yet opened, oldest first; for one account if given.
 
     A file that can't be read is skipped here: the loading screen and reports name it.
     """
+    return _with_status(STATUS_PLANNED, account_id)
+
+
+def live_journals(account_id: str | None = None) -> list[dict]:
+    """Return open positions, oldest first; for one account if given."""
+    return _with_status(STATUS_LIVE, account_id)
+
+
+def _with_status(status: str, account_id: str | None) -> list[dict]:
     journals = []
     for path in journal_paths():
         try:
             journal = read_journal(path)
         except (OSError, ValueError):
             continue  # Unreadable, or another chat or CLI process deleted the plan.
-        if journal["execution"].get("status") != STATUS_PLANNED:
+        if journal["execution"].get("status") != status:
             continue
         if account_id is None or account_id_of(journal) == account_id:
             journals.append(journal)
@@ -421,6 +435,41 @@ def _require_positive(name: str, value) -> None:
 
 
 @write_lock()
+def go_live(trade_id: str, *, opened_at: datetime) -> dict:
+    """Record that a plan is now an open position, and return the updated journal."""
+    path = journal_path(trade_id)
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    status = journal["execution"]["status"]
+    if status != STATUS_PLANNED:
+        raise JournalStateError(f"Trade {trade_id} is '{status}', so it cannot go live.")
+    require_no_opposite(journal)
+    journal["execution"].update(
+        status=STATUS_LIVE,
+        opened_at=opened_at.strftime("%Y-%m-%dT%H:%MZ"),
+        quantity=journal["plan"]["risk"]["planned_position_size"],
+    )
+    _replace_file(path, journal)
+    return journal
+
+
+def require_no_opposite(journal: dict) -> None:
+    """Refuse a position against one already live on this instrument and account."""
+    symbol = journal["instrument"]["symbol"]
+    direction = journal["plan"]["direction"]
+    for other in live_journals():
+        if (
+            account_id_of(other) == account_id_of(journal)
+            and other["instrument"]["symbol"] == symbol
+            and other["plan"].get("direction") != direction
+        ):
+            raise JournalStateError(
+                f"You already have a live {other['plan'].get('direction')} {symbol} position "
+                f"(trade {other['trade_id']}), so this {direction} can't go live. "
+                "Close that one first."
+            )
+
+
+@write_lock()
 def close_journal(
     trade_id: str,
     *,
@@ -444,7 +493,7 @@ def close_journal(
     path = journal_path(trade_id)
     journal = json.loads(path.read_text(encoding="utf-8"))
     execution = journal["execution"]
-    if execution["status"] != STATUS_PLANNED:
+    if execution["status"] not in UNCLOSED:
         raise JournalStateError(
             f"Trade {trade_id} is '{execution['status']}', so it cannot be closed."
         )

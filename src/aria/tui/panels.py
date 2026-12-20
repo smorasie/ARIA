@@ -150,27 +150,35 @@ def performance_panel(data: analysis.JournalData, account: dict | None) -> Text:
 
 
 def plans_panel(account: dict | None) -> Text:
-    text = _heading("OPEN PLANS")
+    """Live positions first, then the plans not yet opened."""
+    live = _waiting_list("LIVE POSITIONS", account, journals.live_journals, "None open.")
+    plans = _waiting_list("OPEN PLANS", account, journals.planned_journals, "None waiting.")
+    if account is not None and plans.plain.count("\n"):
+        if "None waiting." not in plans.plain:
+            plans.append("\nIn chat: go live <trade ID>", style=DIM)
+            plans.append("\n         delete journal <trade ID>", style=DIM)
+    return Text("\n\n").join([live, plans])
+
+
+def _waiting_list(title: str, account: dict | None, find, empty: str) -> Text:
+    text = _heading(title)
     if account is None:
-        text.append("\nNone waiting.", style=DIM)
+        text.append(f"\n{empty}", style=DIM)
         return text
     try:
-        planned = journals.planned_journals(account["account_key"])
         lines = [
             (plan["trade_id"], f"{plan['instrument']['symbol']} {plan['plan']['direction']}")
-            for plan in planned
+            for plan in find(account["account_key"])
         ]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         text.append("\nA journal could not be read.", style=YELLOW)
         return text
     if not lines:
-        text.append("\nNone waiting.", style=DIM)
+        text.append(f"\n{empty}", style=DIM)
     for trade_id, description in lines[-8:]:
         _row(text, trade_id, f" {description}")
     if len(lines) > 8:
         text.append(f"\nand {len(lines) - 8} older", style=DIM)
-    if lines:
-        text.append("\nIn chat: delete journal <trade ID>", style=DIM)
     return text
 
 

@@ -266,6 +266,11 @@ If an instrument isn't saved yet, ARIA keeps your plan and asks only for what is
 Send the details as plain words or pasted JSON; extra fields are ignored, and the name is
 optional. The plan is sized as soon as the instrument is saved.
 
+**Live positions.** A plan is only an idea. When you open the position, say `go live
+<trade ID>` (add `at HH:MM` if it wasn't just now), or run `aria live`. One account can't
+hold a long and a short live on the same instrument. Plans in either direction are fine.
+A live trade can't be deleted or marked not taken: close it.
+
 The model only talks. Python does all the calculations, refuses figures you did not
 state, and asks you to confirm before anything is saved. **A trade isn't saved until you
 see a `Journal created` or `Trade closed` line.**

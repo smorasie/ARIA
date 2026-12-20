@@ -185,6 +185,58 @@ def _refuse_archived(journal: dict) -> None:
             )
 
 
+def move_to_live(
+    trade_id: str | None, account_id: str | None = None, opened: str | None = None
+) -> str | None:
+    """Turn a plan into a live position after a yes. Return its ID, or ``None``."""
+    if trade_id is None:
+        hidden = {account["account_key"] for account in accounts.archived_accounts()}
+        planned = [
+            plan
+            for plan in journals.planned_journals(account_id)
+            if journals.account_id_of(plan) not in hidden
+        ]
+        if not planned:
+            raise journals.JournalNotFoundError("There are no open plans to make live.")
+        if len(planned) == 1:
+            trade_id = planned[0]["trade_id"]
+        else:
+            console.show("Open plans")
+            for plan in planned:
+                console.show(
+                    f"  {plan['trade_id']}  {plan['instrument']['symbol']}  "
+                    f"{plan['plan']['direction']}"
+                )
+            trade_id = ask_optional("Trade ID to make live")
+            if trade_id is None:
+                return None
+    journal = journals.load_journal(trade_id)
+    if account_id is not None:
+        journals.require_account(journal, account_id)
+    _refuse_archived(journal)
+    owner = journals.account_id_of(journal)
+    if not owner:
+        journals.require_account(journal, "")
+    account = accounts.validate_account(owner)
+    if journal["execution"]["status"] == journals.STATUS_PLANNED:
+        journals.require_no_opposite(journal)  # say so before asking anything
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    opened_at = (
+        journals.parse_utc_time(opened, now.strftime("%Y-%m-%d")) if opened else now
+    )
+    plan = journal["plan"]
+    console.show(
+        f"\nTrade {trade_id}: {journal['instrument']['symbol']} {plan['direction']}, "
+        f"{plan['risk']['planned_position_size']} contract(s), opened {opened_at:%H:%M} UTC"
+    )
+    if not confirm_for_account(
+        f"Make this a live position in {accounts.display_name(account)}?", account
+    ):
+        return None
+    journals.go_live(trade_id, opened_at=opened_at)
+    return trade_id
+
+
 def confirm_journal_deletion(
     trade_id: str | None, account_id: str | None = None
 ) -> str | None:

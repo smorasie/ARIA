@@ -359,12 +359,22 @@ def _plan(args) -> int:
     return 0
 
 
-def _choose_open_trade(args) -> str:
+def _live(args) -> int:
+    key = accounts.find_account(args.account)["account_key"] if args.account else None
+    trade_id = prompts.move_to_live(args.trade_id, key, args.opened)
+    print(f"Trade {trade_id} is now live." if trade_id else "Nothing was changed.")
+    return 0
+
+
+def _choose_open_trade(args, *, include_live: bool = False) -> str:
     chosen = accounts.find_account(args.account) if args.account else None
     hidden = {account["account_key"] for account in accounts.archived_accounts()}
     planned = [
         plan
-        for plan in journals.planned_journals(chosen["account_key"] if chosen else None)
+        for plan in [
+            *(journals.live_journals(chosen["account_key"] if chosen else None) if include_live else []),
+            *journals.planned_journals(chosen["account_key"] if chosen else None),
+        ]
         if journals.account_id_of(plan) not in hidden
     ]
     if not planned:
@@ -383,7 +393,7 @@ def _choose_open_trade(args) -> str:
 
 
 def _close(args) -> int:
-    trade_id = args.trade_id or _choose_open_trade(args)
+    trade_id = args.trade_id or _choose_open_trade(args, include_live=True)
     journal = journals.load_journal(trade_id)
     account = _account_of(args, journal)
     plan = journal["plan"]
@@ -396,11 +406,18 @@ def _close(args) -> int:
     date = journal["metadata"]["date"]
     actual_entry = args.entry if args.entry is not None else prompts.ask_number("Opening price")
     exit_price = args.exit if args.exit is not None else prompts.ask_number("Closing price")
-    quantity = args.quantity if args.quantity is not None else prompts.ask_quantity()
+    # A live position already has its size and opening time.
+    live = journal["execution"]["status"] == journals.STATUS_LIVE
+    if args.quantity is not None:
+        quantity = args.quantity
+    else:
+        quantity = journal["execution"]["quantity"] if live else prompts.ask_quantity()
     # Check everything before asking for notes, so a typo never loses them.
     opened_at = (
         journals.parse_utc_time(args.opened, date)
         if args.opened
+        else journals.trade_times(journal)[0]
+        if live
         else prompts.ask_time("Opening time UTC (HH:MM)", date)
     )
     closed_at = (
@@ -779,6 +796,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-journal", action="store_true", help="calculate only, for a what-if"
     )
     plan.set_defaults(handler=_plan)
+
+    live = commands.add_parser("live", parents=[scoped], help="mark a plan as an open position")
+    live.add_argument("trade_id", nargs="?")
+    live.add_argument("--opened", help="HH:MM or YYYY-MM-DD HH:MM, UTC; default now")
+    live.set_defaults(handler=_live)
 
     close = commands.add_parser("close", parents=[scoped], help="record the result of a trade")
     close.add_argument("trade_id", nargs="?")

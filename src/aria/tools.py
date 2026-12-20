@@ -423,6 +423,14 @@ class ToolRunner:
                 }
                 for journal in (journals.planned_journals(key) if key else [])
             ],
+            "live_positions": [
+                {
+                    "trade_id": journal["trade_id"],
+                    "symbol": journal["instrument"]["symbol"],
+                    "direction": journal["plan"].get("direction"),
+                }
+                for journal in (journals.live_journals(key) if key else [])
+            ],
             "closed_trades": (
                 len(analysis.load_journal_data().for_account(key).trades) if key else 0
             ),
@@ -526,29 +534,40 @@ class ToolRunner:
         self,
         opening_price,
         closing_price,
-        contracts,
-        opening_time,
-        closing_time,
+        contracts=None,
+        opening_time=None,
+        closing_time=None,
         trade_id=None,
         realised_pnl=None,
         notes=None,
     ) -> dict:
         account = self._required_account()
         if not trade_id:
-            planned = journals.planned_journals(account["account_key"])
-            if len(planned) != 1:
+            # A live position is what "closed it" means; plans only when none is live.
+            key = account["account_key"]
+            waiting = journals.live_journals(key) or journals.planned_journals(key)
+            if len(waiting) != 1:
                 return {
                     "error": "Ask the user which trade to close.",
-                    "trades_waiting_to_close": [j["trade_id"] for j in planned],
+                    "trades_waiting_to_close": [j["trade_id"] for j in waiting],
                 }
-            trade_id = planned[0]["trade_id"]
+            trade_id = waiting[0]["trade_id"]
         journal = journals.load_journal(trade_id)
         journals.require_account(journal, account["account_key"])
         date = journal["metadata"]["date"]
         opening_price = self._stated_number("opening_price", opening_price)
         closing_price = self._stated_number("closing_price", closing_price)
-        contracts = self._stated_number("contracts", contracts)
-        opened_at = self._stated_time("opening_time", opening_time, date)
+        live = journal["execution"]["status"] == journals.STATUS_LIVE
+        opened_at = journals.trade_times(journal)[0] if live else None
+        # A live position's size and opening time are known, so they aren't asked for.
+        # A single time in the message is the closing time, not the opening one.
+        said = self._user_text[-1] if self._user_text else ""
+        if live and (contracts is None or float(contracts) not in self._user_numbers):
+            contracts = journal["execution"]["quantity"]
+        else:
+            contracts = self._stated_number("contracts", contracts)
+        if opened_at is None or len(_TIME_PATTERN.findall(said)) > 1:
+            opened_at = self._stated_time("opening_time", opening_time, date)
         closed_at = self._stated_time("closing_time", closing_time, date)
         realised_pnl = self._optional_stated_number("realised_pnl", realised_pnl)
         if realised_pnl is not None and f"-{abs(realised_pnl):g}" in " ".join(

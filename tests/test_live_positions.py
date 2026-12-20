@@ -1,0 +1,154 @@
+"""Plans that became open positions. All synthetic."""
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from aria import account_repository as accounts
+from aria import assistant, cli, prompts
+from aria import journal as journals
+from aria.local import database
+from aria.position_calculator import futures_entry
+from aria.tools import ToolRunner
+
+NOW = datetime(2026, 2, 10, 9, 0, tzinfo=timezone.utc)
+
+
+class NoModel:
+    model = "none"
+
+    def chat(self, *args, **kwargs):
+        raise AssertionError("The model should not be used here.")
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "aria.db")
+    monkeypatch.setattr(journals, "JOURNAL_DIR", tmp_path)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    database.initialize_database("personal")
+
+
+def _account(label="US"):
+    return accounts.create_account(
+        account_size=10_000, risk_fraction=0.01, leverage=1, account_currency="USD",
+        user_name="Sam", kind="live", label=label, max_margin_fraction=0.5,
+    )
+
+
+def _plan(account, direction="long", symbol="MES", minute=0, margin=2000):
+    stop, target = (6843, 6864) if direction == "long" else (6857, 6836)
+    data, _ = futures_entry(
+        account, entry=6850, stop=stop, target=target, contract_multiplier=5,
+        tick_size=0.25, quote_currency="USD", quote_to_account_rate=1,
+        initial_margin_quote=margin, instrument=symbol,
+    )
+    path = journals.create_journal(data, now=NOW.replace(minute=minute), account=account)
+    return json.loads(path.read_text())["trade_id"]
+
+
+def _status(trade_id):
+    return journals.load_journal(trade_id)["execution"]["status"]
+
+
+def _say(account, text):
+    return assistant.Conversation(NoModel(), ToolRunner(account["account_key"])).send(text)
+
+
+def test_a_plan_goes_live_from_chat(folder):
+    account = _account()
+    trade = _plan(account)
+
+    assert _say(account, f"go live {trade} at 09:05") == f"Trade {trade} is now live."
+
+    execution = journals.load_journal(trade)["execution"]
+    assert (execution["status"], execution["quantity"]) == ("live", 2)
+    assert execution["opened_at"].endswith("T09:05Z")
+    assert journals.planned_journals() == []
+
+
+@pytest.mark.parametrize("text", ["go live", "move the plan to live", "make {} live"])
+def test_other_ways_of_saying_it(folder, text):
+    account = _account()
+    trade = _plan(account)
+
+    _say(account, text.format(trade))
+
+    assert _status(trade) == "live"
+
+
+def test_long_and_short_on_one_instrument_cannot_both_be_live(folder):
+    account = _account()
+    long, short = _plan(account), _plan(account, "short", minute=1)
+    journals.go_live(long, opened_at=NOW)
+
+    reply = _say(account, f"go live {short}")
+
+    assert "already have a live long MES" in reply
+    assert _status(short) == "planned"
+
+
+def test_the_rule_only_covers_live_positions_in_one_account(folder):
+    us, other = _account(), _account("EU")
+    journals.go_live(_plan(us), opened_at=NOW)
+
+    # Another direction can still be planned, and closed without ever going live.
+    short = _plan(us, "short", minute=1)
+    journals.close_journal(
+        short, actual_entry=6850, exit_price=6840, quantity=1, opened_at=NOW, closed_at=NOW
+    )
+    journals.go_live(_plan(us, minute=2), opened_at=NOW)  # same direction
+    journals.go_live(_plan(us, "short", "NQ", minute=3), opened_at=NOW)  # other instrument
+    journals.go_live(_plan(other, "short", minute=4), opened_at=NOW)  # other account
+
+    assert len(journals.live_journals()) == 4
+
+
+def test_closing_takes_the_live_position_and_asks_only_what_is_new(folder, monkeypatch):
+    account = _account()
+    live = _plan(account)
+    _plan(account, "short", minute=1)  # a waiting plan mustn't get in the way
+    journals.go_live(live, opened_at=NOW)
+    runner = ToolRunner(account["account_key"])
+    runner.record_user_message("Closed at 6860 at 09:30, got in at 6850")
+    # No final thoughts, then yes to saving.
+    answers = iter(["", "y"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers, "n"))
+
+    # The model guesses the size and repeats the only time as the opening time.
+    result = json.loads(runner.run("close_trade", {
+        "opening_price": 6850, "closing_price": 6860, "contracts": 7,
+        "opening_time": "09:30", "closing_time": "09:30",
+    }))
+
+    assert result["trade_id"] == live
+    execution = journals.load_journal(live)["execution"]
+    assert execution["quantity"] == 2
+    assert execution["opened_at"].endswith("T09:00Z")
+
+
+def test_a_live_trade_cannot_be_deleted_or_skipped(folder):
+    account = _account()
+    trade = _plan(account)
+    journals.go_live(trade, opened_at=NOW)
+
+    with pytest.raises(journals.JournalStateError):
+        journals.mark_not_taken(trade)
+    with pytest.raises(journals.JournalStateError):
+        prompts.confirm_journal_deletion(trade)
+
+
+def test_the_command_line_can_open_and_close_one(folder, monkeypatch):
+    account = _account()
+    trade = _plan(account)
+
+    assert cli.main(["live", trade, "--opened", "2026-02-10 09:05"]) == 0
+    answers = iter(["", "y", "y"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers, ""))
+    assert cli.main([
+        "close", "--entry", "6850", "--exit", "6860", "--pnl", "100",
+        "--closed", "2026-02-10 09:30",
+    ]) == 0
+
+    assert _status(trade) == "closed"

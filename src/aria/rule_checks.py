@@ -401,7 +401,7 @@ def _loss_total(rule: Rule, trades: list[Facts], planning: Facts | None) -> list
             found[trade] = BROKEN, f"The {period} had already lost {_money(-realised, trade)}"
         elif trade is planning and trade.risk is not None:
             open_risk = sum(
-                other.risk or 0 for other in trades if other.status == journals.STATUS_PLANNED
+                other.risk or 0 for other in trades if other.status in journals.UNCLOSED
             )
             if realised - open_risk < -limit - _CENT:
                 shown = f"{_money(open_risk - realised, trade)}, limit {_money(limit, trade)}"
@@ -456,9 +456,11 @@ def check_plan(found: list[Rule], records: list[dict], plan: dict, now: datetime
     candidate = facts(plan, planning_at=now)
     earlier = closed_trades(records)
     for record in records:
-        if _part(record, "execution", "status") == journals.STATUS_PLANNED:
+        status = _part(record, "execution", "status")
+        if status in journals.UNCLOSED:
             other = facts(record)
-            if other.day == now.date():
+            # A live position counts whenever it was opened; its risk is still on.
+            if status == journals.STATUS_LIVE or other.day == now.date():
                 earlier.append(other)
     results = []
     for rule in found:
