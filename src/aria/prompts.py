@@ -229,9 +229,17 @@ def move_to_live(
         f"\nTrade {trade_id}: {journal['instrument']['symbol']} {plan['direction']}, "
         f"{plan['risk']['planned_position_size']} contract(s), opened {opened_at:%H:%M} UTC"
     )
-    if not confirm_for_account(
-        f"Make this a live position in {accounts.display_name(account)}?", account
-    ):
+    question = f"Make this a live position in {accounts.display_name(account)}?"
+    warning = None
+    if journal["execution"]["status"] == journals.STATUS_PLANNED:
+        warning = journals.margin_warning(account, journals.margin_of(journal) or 0)
+    if warning:
+        console.show(warning)
+        # Over the cap, pressing Enter always means no.
+        agreed = confirm(f"Over your margin cap. {question}", default=False)
+    else:
+        agreed = confirm_for_account(question, account)
+    if not agreed:
         return None
     journals.go_live(trade_id, opened_at=opened_at)
     return trade_id

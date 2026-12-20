@@ -309,6 +309,8 @@ def _plan(args) -> int:
         },
     )
     print(f"\n### {accounts.display_name(account)}\n{summary}\n")
+    if warning := journals.margin_warning(account, data["planned_margin"]):
+        print(warning)
 
     if args.no_journal:
         if data["contracts"] >= 1:

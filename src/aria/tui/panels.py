@@ -106,6 +106,13 @@ def account_panel(account: dict | None) -> Text:
     _row(text, "Risk", f"{risk * 100:g}% per trade")
     _row(text, "Max risk", f"{size * risk:,.2f} {currency}")
     _row(text, "Margin cap", f"{account['max_margin_fraction'] * 100:g}%")
+    try:
+        used = journals.live_margin(account["account_key"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        used = 0  # the positions panel says a journal can't be read
+    if used:
+        over = used > size * account["max_margin_fraction"]
+        _row(text, "In use", f"{used:,.2f} {currency}", f"bold {RED}" if over else "")
     old = age >= prompts.ACCOUNT_REMINDER_AGE
     _row(text, "Updated", _days_ago(age.days), YELLOW if old else "")
     for record in rates.list_rates(currency):

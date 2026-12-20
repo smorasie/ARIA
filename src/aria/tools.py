@@ -488,6 +488,9 @@ class ToolRunner:
             },
         )
         console.show(f"\n### {accounts.display_name(account)}\n{summary}\n")
+        margin_warning = journals.margin_warning(account, data["planned_margin"])
+        if margin_warning:
+            console.show(margin_warning)
 
         result = {
             "shown_to_user": True,

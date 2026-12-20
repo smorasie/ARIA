@@ -152,3 +152,43 @@ def test_the_command_line_can_open_and_close_one(folder, monkeypatch):
     ]) == 0
 
     assert _status(trade) == "closed"
+
+
+@pytest.mark.parametrize(("answer", "status"), [("", "planned"), ("y", "live")])
+def test_going_over_the_margin_cap_warns_first(folder, monkeypatch, capsys, answer, status):
+    # 10,000 at 50% allows 5,000 of margin. Two positions of 4,000 pass it.
+    account = _account()
+    journals.go_live(_plan(account, margin=2000), opened_at=NOW)
+    second = _plan(account, symbol="NQ", minute=1, margin=2000)
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or answer)
+
+    _say(account, f"go live {second}")
+
+    assert "8,000.00 USD" in capsys.readouterr().out
+    assert "Over your margin cap" in asked[0] and "[y/N]" in asked[0]
+    assert _status(second) == status
+
+
+def test_within_the_cap_there_is_no_warning(folder):
+    account = _account()
+    journals.go_live(_plan(account, margin=1000), opened_at=NOW)
+
+    assert journals.margin_warning(account, 3000) is None
+    assert "over your 50% cap" in journals.margin_warning(account, 3000.01)
+
+
+def test_planning_warns_when_live_positions_use_the_margin(folder, capsys):
+    account = _account()
+    journals.go_live(_plan(account, margin=2000), opened_at=NOW)
+    args = ["plan", "NQ", "--no-journal", "--entry", "6850", "--stop", "6843",
+            "--target", "6864"]
+    from aria import instrument_repository as instruments
+
+    instruments.save_futures_instrument(
+        symbol="NQ", name="NQ", quote_currency="USD", contract_multiplier=5,
+        tick_size=0.25, initial_margin=2000, initial_margin_currency="USD",
+    )
+
+    assert cli.main(args) == 0
+    assert "WARNING: margin would be 8,000.00 USD" in capsys.readouterr().out

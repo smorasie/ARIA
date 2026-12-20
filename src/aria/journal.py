@@ -409,6 +409,36 @@ def _with_status(status: str, account_id: str | None) -> list[dict]:
     return journals
 
 
+def margin_of(journal: dict) -> float | None:
+    """Return the margin a trade's planned size needs, in its account's currency."""
+    calculation = journal.get("calculation")
+    currency = str(journal["instrument"].get("account_currency") or "").lower()
+    value = (
+        calculation.get(f"planned_margin_{currency}") if isinstance(calculation, dict) else None
+    )
+    return value if isinstance(value, int | float) else None
+
+
+def live_margin(account_id: str) -> float:
+    """Return the margin held by an account's live positions."""
+    return sum(margin_of(journal) or 0 for journal in live_journals(account_id))
+
+
+def margin_warning(account: dict, adding: float) -> str | None:
+    """Warn if ``adding`` this margin to the live positions passes the account's cap."""
+    used = live_margin(account["account_key"])
+    cap = account["max_margin_fraction"]
+    limit = account["account_size"] * cap
+    if used + adding <= limit + 0.005:
+        return None
+    currency = account["account_currency"]
+    return (
+        f"WARNING: margin would be {used + adding:,.2f} {currency} ({used:,.2f} in live "
+        f"positions + {adding:,.2f} for this one), over your {cap * 100:g}% cap of "
+        f"{limit:,.2f} {currency}."
+    )
+
+
 def parse_utc_time(text: str, trade_date: str) -> datetime:
     """Parse ``HH:MM`` on the trade's date, or a full ``YYYY-MM-DD HH:MM``, as UTC."""
     value = text.strip()
