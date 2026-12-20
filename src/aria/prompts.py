@@ -238,6 +238,9 @@ def move_to_live(
         raise journals.JournalStateError(
             f"Trade {trade_id} is '{journal['execution']['status']}', so it cannot go live."
         )
+    # Don't ask anything if not even one contract can be afforded.
+    if shortfall := journals.margin_shortfall(account, journals.margin_of(journal, 1) or 0):
+        raise journals.JournalStateError(shortfall)
     plan = journal["plan"]
     planned = plan["risk"]["planned_position_size"]
     price = plan["entry"]["planned_price"]
@@ -263,6 +266,8 @@ def move_to_live(
     if quantity > planned:
         console.show(f"Note: that is more than the {planned} contract(s) planned.")
     question = f"Make this a live position in {accounts.display_name(account)}?"
+    if shortfall := journals.margin_shortfall(account, margin):
+        raise journals.JournalStateError(shortfall)
     warning = journals.margin_warning(account, margin)
     if warning:
         console.show(warning)

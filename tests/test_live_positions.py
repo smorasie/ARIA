@@ -96,15 +96,15 @@ def test_long_and_short_on_one_instrument_cannot_both_be_live(folder):
 
 def test_the_rule_only_covers_live_positions_in_one_account(folder):
     us, other = _account(), _account("EU")
-    journals.go_live(_plan(us), opened_at=NOW)
+    journals.go_live(_plan(us, margin=500), opened_at=NOW)
 
     # Another direction can still be planned, and closed without ever going live.
-    short = _plan(us, "short", minute=1)
+    short = _plan(us, "short", minute=1, margin=500)
     journals.close_journal(
         short, actual_entry=6850, exit_price=6840, quantity=1, opened_at=NOW, closed_at=NOW
     )
-    journals.go_live(_plan(us, minute=2), opened_at=NOW)  # same direction
-    journals.go_live(_plan(us, "short", "NQ", minute=3), opened_at=NOW)  # other instrument
+    journals.go_live(_plan(us, minute=2, margin=500), opened_at=NOW)  # same direction
+    journals.go_live(_plan(us, "short", "NQ", minute=3, margin=500), opened_at=NOW)  # other instrument
     journals.go_live(_plan(other, "short", minute=4), opened_at=NOW)  # other account
 
     assert len(journals.live_journals()) == 4
@@ -274,3 +274,34 @@ def test_another_accounts_trade_is_not_shown(folder):
     trade = _plan(other)
 
     assert "another account" in _say(us, f"show position {trade}")
+
+
+def test_a_position_the_balance_cannot_cover_is_blocked(folder, monkeypatch):
+    # 10,000 balance, 8,000 held. Even one more contract at 4,000 doesn't fit.
+    account = _account()
+    held = _plan(account, margin=2000)
+    journals.go_live(held, opened_at=NOW, quantity=4)
+    blocked = _plan(account, symbol="NQ", minute=1, margin=2500)
+    monkeypatch.setattr(
+        "builtins.input", lambda prompt="": pytest.fail(f"Asked: {prompt}")
+    )
+
+    reply = _say(account, f"go live {blocked}")
+
+    assert reply.startswith("BLOCKED") and "only 2,000.00 is free" in reply
+    assert _status(blocked) == "planned"
+    with pytest.raises(journals.JournalStateError, match="BLOCKED"):
+        journals.go_live(blocked, opened_at=NOW, quantity=1)
+
+
+def test_fewer_contracts_can_fit_and_a_corrected_balance_unblocks(folder, monkeypatch):
+    account = _account()
+    journals.go_live(_plan(account, margin=2000), opened_at=NOW, quantity=4)
+    trade = _plan(account, symbol="NQ", minute=1, margin=1500)  # 2 need 3,000; 1 fits
+    monkeypatch.setattr("builtins.input", _accept)  # Enter keeps the planned 2
+
+    assert "BLOCKED" in _say(account, f"go live {trade}")
+
+    accounts.update_account(account_key=account["account_key"], account_size=12_000)
+
+    assert _say(account, f"go live {trade}") == f"Trade {trade} is now live."

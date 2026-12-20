@@ -273,6 +273,8 @@ hold a long and a short live on the same instrument. Plans in either direction a
 A live trade can't be deleted or marked not taken: close it.
 ARIA warns when the margin of your live positions plus a new one would pass the account's
 margin cap, both when planning and before going live (where Enter then means no).
+It won't let a position go live if the balance not already held as margin can't cover it.
+If your balance is wrong, update it with F3 first.
 
 The model only talks. Python does all the calculations, refuses figures you did not
 state, and asks you to confirm before anything is saved. **A trade isn't saved until you

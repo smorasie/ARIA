@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from aria import account_repository as accounts
 from aria.account_repository import slug as account_slug
 from aria.paths import DATA_DIR
 
@@ -431,8 +432,29 @@ def live_margin(account_id: str) -> float:
     return sum(margin_of(journal) or 0 for journal in live_journals(account_id))
 
 
+def margin_shortfall(account: dict, adding: float) -> str | None:
+    """Say why a position needing ``adding`` margin can't be opened, or ``None``.
+
+    The balance not already held as margin has to cover it. Unlike the margin cap,
+    this can't be overridden: only the user can correct a wrong balance.
+    """
+    used = live_margin(account["account_key"])
+    balance, currency = account["account_size"], account["account_currency"]
+    free = balance - used
+    if adding <= free + 0.005:
+        return None
+    return (
+        f"BLOCKED: not enough balance. This needs {adding:,.2f} {currency} of margin, but "
+        f"only {max(free, 0):,.2f} is free ({balance:,.2f} balance, {used:,.2f} held by live "
+        f"positions). It can't go live. If the balance is wrong, update it with F3 and Edit, "
+        "or aria setup --account NAME --account-size AMOUNT."
+    )
+
+
 def margin_warning(account: dict, adding: float) -> str | None:
     """Warn if ``adding`` this margin to the live positions passes the account's cap."""
+    if shortfall := margin_shortfall(account, adding):
+        return shortfall
     used = live_margin(account["account_key"])
     cap = account["max_margin_fraction"]
     limit = account["account_size"] * cap
@@ -488,6 +510,10 @@ def go_live(
         raise ValueError("quantity must be a whole number of at least one.")
     if actual_entry is not None:
         _require_positive("actual_entry", actual_entry)
+    if owner := account_id_of(journal):
+        account = accounts.validate_account(owner)
+        if shortfall := margin_shortfall(account, margin_of(journal, quantity) or 0):
+            raise JournalStateError(shortfall)
     journal["execution"].update(
         status=STATUS_LIVE,
         opened_at=opened_at.strftime("%Y-%m-%dT%H:%MZ"),
