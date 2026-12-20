@@ -14,12 +14,14 @@ _ABOUT = re.compile(
     r"|aria live)\b|\bwhat(?:'s| is| do i have) (?:open|live)\b",
     re.IGNORECASE,
 )
-# Messages that ask for something to be done, or about sizing and results, not what's open.
-_NOT_A_LOOK = re.compile(
-    r"\b(?:close[ds]?|closing|exit(?:ed)?|got (?:out|in)|stopped|go(?:ing)? live|back to|delete"
-    r"|skip|not tak\w*|didn'?t|move|size|sizing|entry|stop|target|risk|rules?|add|save|plan a"
-    r"|best|win|results?|performance|insights?|stats|should|why|what is a)\b",
-    re.IGNORECASE,
+# Every word of a "what's open?" question is one of these. Anything else in the message,
+# such as a symbol, a price or "plan me", means it is asking for something different.
+_LOOKING_WORDS = frozenset(
+    """a all an and any anything are aria at can check could current currently display do
+    for got have hello hey hi how i in is list live many me moment my now ok okay on open
+    or plan plans please pos position positions posistion posistions postion postions right
+    running see show so still tell the then there these those trade trades view what
+    what's whats which would you""".split()
 )
 # A reply from the model that states what is open, which only the journals can know.
 CLAIM = re.compile(
@@ -38,7 +40,11 @@ def answer(text: str, account_id: str) -> str | None:
     words = " ".join(text.split())
     if match := _ONE.fullmatch(words):
         return _one(match["id"], account_id)
-    asks = _ABOUT.search(words) and not _NOT_A_LOOK.search(words) and not re.search(r"\d", words)
+    said = re.findall(r"[^\s?.!,:]+", words.casefold().replace("’", "'"))
+    asks = _ABOUT.search(words) and _LOOKING_WORDS.issuperset(said)
+    # "plan a position" asks for sizing; "open plans" asks what is waiting.
+    if re.search(r"\bplan(?: me)?(?: a| an| the| my)?(?: new)? (?:position|trade)\b", words, re.IGNORECASE):
+        return None
     return listing(account_id) if asks else None
 
 

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import pytest
 
 from aria import account_repository as accounts
-from aria import assistant, cli, prompts
+from aria import assistant, cli, positions, prompts
 from aria import journal as journals
 from aria.local import database
 from aria.position_calculator import futures_entry
@@ -431,3 +431,18 @@ def test_the_model_cannot_pick_the_position_or_the_price(folder, said, price, ex
 
     assert result["ask_user"].startswith(expected)
     assert len(journals.live_journals()) == 2
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    ["calculate position for EURUSD", "plan position EURUSD", "open plan EURUSD", "plan position",
+     "plan me a position for EURUSD", "can you plan a position", "plan me a position",
+     "I want to open a position on MES", "open a new position", "position size for MES",
+     "how big a position can I take on EURUSD", "new position EURUSD long",
+     "can you help me with a position", "calculate my position"],
+)
+def test_asking_to_plan_is_not_asking_what_is_open(folder, request_text):
+    account = _account()
+    journals.go_live(_plan(account), opened_at=NOW)
+
+    assert positions.answer(request_text, account["account_key"]) is None
