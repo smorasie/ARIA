@@ -27,6 +27,7 @@ from aria.position_calculator import position_calculator
 
 _NUMBER_PATTERN = re.compile(r"\d[\d,]*(?:\.\d+)?|\.\d+")
 _TIME_PATTERN = re.compile(r"\b\d{1,2}:\d{2}\b")
+_OPENING_WORDS = re.compile(r"\b(?:got in|in at|opened|entry|entered|bought at|sold at)\b")
 _STRATEGY_PATTERN = re.compile(
     r"(?:--strategy[\s:=]+|\bstrategy\s*[:=]\s*)([A-Za-z][\w-]*)", re.IGNORECASE
 )
@@ -535,8 +536,8 @@ class ToolRunner:
 
     def _tool_close_trade(
         self,
-        opening_price,
         closing_price,
+        opening_price=None,
         contracts=None,
         opening_time=None,
         closing_time=None,
@@ -558,7 +559,6 @@ class ToolRunner:
         journal = journals.load_journal(trade_id)
         journals.require_account(journal, account["account_key"])
         date = journal["metadata"]["date"]
-        opening_price = self._stated_number("opening_price", opening_price)
         closing_price = self._stated_number("closing_price", closing_price)
         live = journal["execution"]["status"] == journals.STATUS_LIVE
         opened_at = journals.trade_times(journal)[0] if live else None
@@ -572,6 +572,12 @@ class ToolRunner:
         if opened_at is None or len(_TIME_PATTERN.findall(said)) > 1:
             opened_at = self._stated_time("opening_time", opening_time, date)
         closed_at = self._stated_time("closing_time", closing_time, date)
+        recorded = journal["execution"].get("actual_entry") if live else None
+        # A model fills in the opening price even when the user only gave the closing one.
+        if recorded is not None and not _OPENING_WORDS.search(said):
+            opening_price = recorded
+        else:
+            opening_price = self._stated_number("opening_price", opening_price)
         realised_pnl = self._optional_stated_number("realised_pnl", realised_pnl)
         if realised_pnl is not None and f"-{abs(realised_pnl):g}" in " ".join(
             self._user_text

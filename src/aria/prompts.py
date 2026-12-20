@@ -185,6 +185,20 @@ def _refuse_archived(journal: dict) -> None:
             )
 
 
+def _whole_number(text: str) -> int:
+    value = number(text)
+    if not isinstance(value, int) or value < 1:
+        raise ValueError("Enter a whole number of contracts, at least 1.")
+    return value
+
+
+def _price(text: str) -> int | float:
+    value = number(text)
+    if value <= 0:
+        raise ValueError("A price must be greater than zero.")
+    return value
+
+
 def move_to_live(
     trade_id: str | None, account_id: str | None = None, opened: str | None = None
 ) -> str | None:
@@ -220,19 +234,36 @@ def move_to_live(
     account = accounts.validate_account(owner)
     if journal["execution"]["status"] == journals.STATUS_PLANNED:
         journals.require_no_opposite(journal)  # say so before asking anything
-    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-    opened_at = (
-        journals.parse_utc_time(opened, now.strftime("%Y-%m-%d")) if opened else now
-    )
+    if journal["execution"]["status"] != journals.STATUS_PLANNED:
+        raise journals.JournalStateError(
+            f"Trade {trade_id} is '{journal['execution']['status']}', so it cannot go live."
+        )
     plan = journal["plan"]
+    planned = plan["risk"]["planned_position_size"]
+    price = plan["entry"]["planned_price"]
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    console.show(
+        f"\nOpening {trade_id}: {journal['instrument']['symbol']} {plan['direction']}. "
+        "Confirm what you actually did; Enter keeps the value in brackets."
+    )
+    # What was planned is only a suggestion: the platform may show something else.
+    quantity = ask_with_default("Contracts opened", _whole_number, f"{planned}")
+    actual_entry = ask_with_default("Opening price", _price, f"{price:g}" if price else None)
+    opened_at = ask_with_default(
+        "Opening time UTC (HH:MM)",
+        lambda text: journals.parse_utc_time(text, today),
+        opened or datetime.now(timezone.utc).strftime("%H:%M"),
+    )
+    margin = journals.margin_of(journal, quantity) or 0
     console.show(
         f"\nTrade {trade_id}: {journal['instrument']['symbol']} {plan['direction']}, "
-        f"{plan['risk']['planned_position_size']} contract(s), opened {opened_at:%H:%M} UTC"
+        f"{quantity} contract(s) at {actual_entry:g}, opened {opened_at:%H:%M} UTC, "
+        f"margin {margin:,.2f} {account['account_currency']}"
     )
+    if quantity > planned:
+        console.show(f"Note: that is more than the {planned} contract(s) planned.")
     question = f"Make this a live position in {accounts.display_name(account)}?"
-    warning = None
-    if journal["execution"]["status"] == journals.STATUS_PLANNED:
-        warning = journals.margin_warning(account, journals.margin_of(journal) or 0)
+    warning = journals.margin_warning(account, margin)
     if warning:
         console.show(warning)
         # Over the cap, pressing Enter always means no.
@@ -241,7 +272,9 @@ def move_to_live(
         agreed = confirm_for_account(question, account)
     if not agreed:
         return None
-    journals.go_live(trade_id, opened_at=opened_at)
+    journals.go_live(
+        trade_id, opened_at=opened_at, quantity=quantity, actual_entry=actual_entry
+    )
     return trade_id
 
 

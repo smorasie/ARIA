@@ -409,13 +409,20 @@ def _with_status(status: str, account_id: str | None) -> list[dict]:
     return journals
 
 
-def margin_of(journal: dict) -> float | None:
-    """Return the margin a trade's planned size needs, in its account's currency."""
+def margin_of(journal: dict, quantity: int | None = None) -> float | None:
+    """Return the margin a trade needs, in its account's currency.
+
+    ``quantity`` defaults to the contracts actually opened, else the planned size.
+    """
     calculation = journal.get("calculation")
     currency = str(journal["instrument"].get("account_currency") or "").lower()
-    value = (
-        calculation.get(f"planned_margin_{currency}") if isinstance(calculation, dict) else None
-    )
+    if not isinstance(calculation, dict):
+        return None
+    each = calculation.get(f"initial_margin_per_contract_{currency}")
+    size = quantity or journal["execution"].get("quantity")
+    if isinstance(each, int | float) and isinstance(size, int | float):
+        return round(each * size, 2)
+    value = calculation.get(f"planned_margin_{currency}")
     return value if isinstance(value, int | float) else None
 
 
@@ -465,7 +472,9 @@ def _require_positive(name: str, value) -> None:
 
 
 @write_lock()
-def go_live(trade_id: str, *, opened_at: datetime) -> dict:
+def go_live(
+    trade_id: str, *, opened_at: datetime, quantity: int | None = None, actual_entry=None
+) -> dict:
     """Record that a plan is now an open position, and return the updated journal."""
     path = journal_path(trade_id)
     journal = json.loads(path.read_text(encoding="utf-8"))
@@ -473,10 +482,17 @@ def go_live(trade_id: str, *, opened_at: datetime) -> dict:
     if status != STATUS_PLANNED:
         raise JournalStateError(f"Trade {trade_id} is '{status}', so it cannot go live.")
     require_no_opposite(journal)
+    if quantity is None:
+        quantity = journal["plan"]["risk"]["planned_position_size"]
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+        raise ValueError("quantity must be a whole number of at least one.")
+    if actual_entry is not None:
+        _require_positive("actual_entry", actual_entry)
     journal["execution"].update(
         status=STATUS_LIVE,
         opened_at=opened_at.strftime("%Y-%m-%dT%H:%MZ"),
-        quantity=journal["plan"]["risk"]["planned_position_size"],
+        quantity=quantity,
+        actual_entry=actual_entry,
     )
     _replace_file(path, journal)
     return journal

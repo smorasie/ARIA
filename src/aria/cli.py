@@ -406,10 +406,14 @@ def _close(args) -> int:
     )
 
     date = journal["metadata"]["date"]
-    actual_entry = args.entry if args.entry is not None else prompts.ask_number("Opening price")
-    exit_price = args.exit if args.exit is not None else prompts.ask_number("Closing price")
-    # A live position already has its size and opening time.
+    # A live position already has its opening price, size and time.
     live = journal["execution"]["status"] == journals.STATUS_LIVE
+    recorded = journal["execution"].get("actual_entry") if live else None
+    if args.entry is not None:
+        actual_entry = args.entry
+    else:
+        actual_entry = recorded if recorded is not None else prompts.ask_number("Opening price")
+    exit_price = args.exit if args.exit is not None else prompts.ask_number("Closing price")
     if args.quantity is not None:
         quantity = args.quantity
     else:

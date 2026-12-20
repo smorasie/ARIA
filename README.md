@@ -267,7 +267,8 @@ Send the details as plain words or pasted JSON; extra fields are ignored, and th
 optional. The plan is sized as soon as the instrument is saved.
 
 **Live positions.** A plan is only an idea. When you open the position, say `go live
-<trade ID>` (add `at HH:MM` if it wasn't just now), or run `aria live`. One account can't
+<trade ID>` or run `aria live`. ARIA asks how many contracts you opened, at what price and
+when, with the planned values as defaults. One account can't
 hold a long and a short live on the same instrument. Plans in either direction are fine.
 A live trade can't be deleted or marked not taken: close it.
 ARIA warns when the margin of your live positions plus a new one would pass the account's

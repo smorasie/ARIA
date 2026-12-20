@@ -22,11 +22,16 @@ class NoModel:
         raise AssertionError("The model should not be used here.")
 
 
+def _accept(prompt=""):
+    """Say yes to yes/no questions and press Enter on the rest."""
+    return "y" if "/" in prompt and "]:" in prompt else ""
+
+
 @pytest.fixture
 def folder(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "aria.db")
     monkeypatch.setattr(journals, "JOURNAL_DIR", tmp_path)
-    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    monkeypatch.setattr("builtins.input", _accept)
     database.initialize_database("personal")
 
 
@@ -147,7 +152,7 @@ def test_the_command_line_can_open_and_close_one(folder, monkeypatch):
     answers = iter(["", "y", "y"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers, ""))
     assert cli.main([
-        "close", "--entry", "6850", "--exit", "6860", "--pnl", "100",
+        "close", "--exit", "6860", "--pnl", "100",
         "--closed", "2026-02-10 09:30",
     ]) == 0
 
@@ -161,12 +166,15 @@ def test_going_over_the_margin_cap_warns_first(folder, monkeypatch, capsys, answ
     journals.go_live(_plan(account, margin=2000), opened_at=NOW)
     second = _plan(account, symbol="NQ", minute=1, margin=2000)
     asked = []
-    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or answer)
+    monkeypatch.setattr(
+        "builtins.input",
+        lambda prompt="": asked.append(prompt) or (answer if "[y/N]" in prompt else ""),
+    )
 
     _say(account, f"go live {second}")
 
     assert "8,000.00 USD" in capsys.readouterr().out
-    assert "Over your margin cap" in asked[0] and "[y/N]" in asked[0]
+    assert "Over your margin cap" in asked[-1] and "[y/N]" in asked[-1]
     assert _status(second) == status
 
 
@@ -192,3 +200,40 @@ def test_planning_warns_when_live_positions_use_the_margin(folder, capsys):
 
     assert cli.main(args) == 0
     assert "WARNING: margin would be 8,000.00 USD" in capsys.readouterr().out
+
+
+def test_the_actual_size_price_and_time_are_recorded(folder, monkeypatch):
+    account = _account()
+    trade = _plan(account)  # 2 contracts at 6850
+    answers = iter(["1", "6851.25", "09:07", "y"])
+    asked = []
+    monkeypatch.setattr(
+        "builtins.input", lambda prompt="": asked.append(prompt) or next(answers)
+    )
+
+    _say(account, f"go live {trade}")
+
+    assert "Contracts opened [2]" in asked[0] and "Opening price [6850]" in asked[1]
+    execution = journals.load_journal(trade)["execution"]
+    assert (execution["quantity"], execution["actual_entry"]) == (1, 6851.25)
+    assert execution["opened_at"].endswith("T09:07Z")
+    assert journals.live_margin(account["account_key"]) == 2000
+
+
+def test_closing_in_chat_keeps_the_recorded_opening_price(folder, monkeypatch):
+    account = _account()
+    live = _plan(account)
+    journals.go_live(live, opened_at=NOW, quantity=1, actual_entry=6851)
+    runner = ToolRunner(account["account_key"])
+    runner.record_user_message("Closed at 6860 at 09:30")
+    answers = iter(["", "y"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers, "n"))
+
+    # The model repeats the closing price as the opening price.
+    runner.run("close_trade", {
+        "opening_price": 6860, "closing_price": 6860, "contracts": 1,
+        "opening_time": "09:30", "closing_time": "09:30",
+    })
+
+    execution = journals.load_journal(live)["execution"]
+    assert (execution["status"], execution["actual_entry"]) == ("closed", 6851)
