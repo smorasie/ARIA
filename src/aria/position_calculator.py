@@ -1,19 +1,31 @@
 """Deterministic position sizing for forex and futures trades.
 
-Currency conversion conventions (both are trade-time inputs, never stored):
+One currency convention is used throughout: ``quote_to_account_rate`` is units of
+the ACCOUNT currency per 1 unit of the instrument's QUOTE currency. A USD quote on
+a GBP account -> ~0.79 (GBP per USD). It is 1 when the two currencies match.
 
-* Forex ``quote_per_account``: units of the pair's QUOTE currency per 1 unit of
-  the ACCOUNT currency. GBPJPY on a GBP account -> ~209 (JPY per GBP).
-* Futures ``quote_to_account_rate``: units of the ACCOUNT currency per 1 unit of
-  the contract's QUOTE currency. A USD contract on a GBP account -> ~0.79
-  (GBP per USD). Use 1 when the contract and account currencies match.
+Futures callers pass the rate. Forex can work it out itself, from the pair's price
+or from the rates the user saved in ``aria.exchange_rates``.
 """
 
 import math
+from decimal import ROUND_FLOOR, Decimal
+
+from aria import exchange_rates as rates
+from aria.currencies import iso_currency, parse_pair
 
 # Tolerance used when checking that a price is on the tick grid and when
 # flooring sizes, so float noise (e.g. 2.9999999999) does not lose a contract.
 _EPSILON = 1e-9
+
+LOT_UNITS = 100_000
+DEFAULT_MAX_MARGIN_FRACTION = 0.5
+# Pairs quoted in these move in pips of 0.01, not 0.0001.
+_TWO_DECIMAL_QUOTES = frozenset({"JPY", "HUF"})
+# FCA retail limits: 30:1 between these currencies, 20:1 for other pairs.
+_MAJOR_CURRENCIES = frozenset({"USD", "EUR", "JPY", "GBP", "CAD", "CHF"})
+# How far two saved rates may disagree with the pair's price before it is refused.
+_RATE_TOLERANCE = 0.05
 
 
 def _is_number(value) -> bool:
@@ -66,85 +78,200 @@ def _direction_and_reward(entry, stop, target) -> tuple[str, float]:
     return direction, reward_distance
 
 
+def _decimal(value) -> Decimal:
+    """Convert through the printed form, so 0.001 means exactly 0.001."""
+    return Decimal(str(value))
+
+
+def _floor_to_step(value: Decimal, step: Decimal) -> int | float:
+    """Round down to a whole number of size steps."""
+    # The small allowance absorbs a repeating decimal such as 1 / 3 * 3.
+    steps = (value / step + Decimal("1e-12")).to_integral_value(rounding=ROUND_FLOOR)
+    units = steps * step
+    return int(units) if units == units.to_integral_value() else float(units)
+
+
+def _fresh_rate(currency: str, home: str) -> float | None:
+    record = rates.get_rate(currency, home)
+    return record["home_per_unit"] if rates.is_fresh(record) else None
+
+
+def _forex_rates(base, quote, home, entry, stop, target, supplied):
+    """Return home currency per 1 quote unit at (entry, stop, target), and its source.
+
+    When the home currency is in the pair, the pair's own prices give the rate, so
+    nothing has to be asked. Otherwise a supplied rate is used, then a saved one.
+    """
+    if supplied is not None:
+        _require_positive("quote_to_account_rate", supplied)
+    if quote == home:
+        if supplied is not None and not math.isclose(supplied, 1):
+            raise ValueError(
+                f"{quote} is the home currency, so quote_to_account_rate must be 1."
+            )
+        return (1.0, 1.0, 1.0), "home currency"
+    if base == home:
+        if supplied is not None and not math.isclose(
+            supplied * entry, 1, rel_tol=_RATE_TOLERANCE
+        ):
+            raise ValueError(
+                f"quote_to_account_rate {supplied:g} does not match the pair's price "
+                f"{entry:g}. It should be {home} per 1 {quote}, about {1 / entry:g}."
+            )
+        return (1 / entry, 1 / stop, 1 / target), "pair price"
+
+    base_rate = _fresh_rate(base, home)
+    quote_rate, source = supplied, "supplied rate"
+    if quote_rate is None:
+        quote_rate, source = _fresh_rate(quote, home), f"saved {quote} rate"
+    if quote_rate is None:
+        if base_rate is None:
+            raise ValueError(
+                f"A current exchange rate is needed: {home} per 1 {quote} (or per "
+                f"1 {base}). No rate under 12 hours old is saved."
+            )
+        quote_rate, source = base_rate / entry, f"saved {base} rate"
+    elif base_rate is not None and not math.isclose(
+        base_rate / quote_rate, entry, rel_tol=_RATE_TOLERANCE
+    ):
+        raise ValueError(
+            f"The {base} and {quote} rates imply a price of "
+            f"{base_rate / quote_rate:g}, not {entry:g}. Check the rates, which are "
+            f"{home} per 1 unit."
+        )
+    return (quote_rate, quote_rate, quote_rate), source
+
+
 def forex_entry(
     account: dict,
     entry,
     stop,
     target,
-    quote_per_account,
-    pip_size=0.0001,
-    whole_units=True,
+    pair,
+    quote_to_account_rate=None,
+    pip_size=None,
     leverage=None,
-    instrument="CUSTOM",
-    base_currency="BASE",
-    quote_currency="QUOTE",
+    unit_step=1,
+    spread_pips=0,
+    commission_per_lot_quote=0,
+    max_margin_fraction=None,
 ):
     """Size a forex position in units of the base currency.
 
-    ``leverage`` defaults to the account's leverage (or 1 if absent). The position
-    is capped so its notional value never exceeds ``account_size * leverage``.
+    ``pair`` is two ISO 4217 codes, such as ``GBPUSD``. Units are the lower of the
+    risk limit and the margin budget (``account_size * max_margin_fraction``),
+    rounded down to ``unit_step``. ``spread_pips`` and the round-turn commission per
+    100,000 units count towards the risk and come off the reward.
+
+    ``leverage`` defaults to the account's if it is above 1, otherwise to the FCA
+    retail limit for the pair.
     """
     account_size, risk = _account_values(account)
+    base, quote = parse_pair(pair)
+    home = iso_currency(account.get("account_currency"))
+    direction, reward_distance = _direction_and_reward(entry, stop, target)
+
     if leverage is None:
-        leverage = account.get("leverage", 1)
+        leverage = account.get("leverage") or 1
+        if leverage == 1:
+            leverage = 30 if {base, quote} <= _MAJOR_CURRENCIES else 20
     _require_positive("leverage", leverage)
     if leverage < 1:
         raise ValueError("leverage must be at least 1 (1 means no leverage).")
-    _require_positive("quote_per_account", quote_per_account)
+    if max_margin_fraction is None:
+        max_margin_fraction = (
+            account.get("max_margin_fraction") or DEFAULT_MAX_MARGIN_FRACTION
+        )
+    if not _is_number(max_margin_fraction) or not 0 < max_margin_fraction <= 1:
+        raise ValueError("max_margin_fraction must be greater than 0 and at most 1.")
+    if pip_size is None:
+        pip_size = 0.01 if quote in _TWO_DECIMAL_QUOTES else 0.0001
     _require_positive("pip_size", pip_size)
-    direction, reward_per_unit_quote = _direction_and_reward(entry, stop, target)
+    _require_positive("unit_step", unit_step)
+    _require_non_negative("spread_pips", spread_pips)
+    _require_non_negative("commission_per_lot_quote", commission_per_lot_quote)
 
-    risk_per_unit_quote = abs(entry - stop)
-    max_risk = account_size * risk
-    by_risk = max_risk * quote_per_account / risk_per_unit_quote
+    (rate, stop_rate, target_rate), rate_source = _forex_rates(
+        base, quote, home, entry, stop, target, quote_to_account_rate
+    )
 
-    # Notional of one base unit in account currency is entry / quote_per_account.
-    by_leverage = account_size * leverage * quote_per_account / entry
+    stop_distance = abs(_decimal(entry) - _decimal(stop))
+    reward_distance = abs(_decimal(target) - _decimal(entry))
+    costs = _decimal(spread_pips) * _decimal(pip_size) + _decimal(
+        commission_per_lot_quote
+    ) / LOT_UNITS
+    if reward_distance <= costs:
+        raise ValueError("Target does not cover the spread and commission.")
 
-    if whole_units:
-        by_risk, by_leverage = _floor(by_risk), _floor(by_leverage)
-    position_size = min(by_risk, by_leverage)
+    # All three are in home currency per 1 unit of the base currency.
+    risk_per_unit = (stop_distance + costs) * _decimal(stop_rate)
+    reward_per_unit = (reward_distance - costs) * _decimal(target_rate)
+    margin_per_unit = _decimal(entry) * _decimal(rate) / _decimal(leverage)
 
-    planned_risk = position_size * risk_per_unit_quote / quote_per_account
-    potential_reward = position_size * reward_per_unit_quote / quote_per_account
-    account_currency = account.get("account_currency")
+    max_risk = _decimal(account_size) * _decimal(risk)
+    margin_budget = _decimal(account_size) * _decimal(max_margin_fraction)
+    step = _decimal(unit_step)
+    by_risk = _floor_to_step(max_risk / risk_per_unit, step)
+    by_margin = _floor_to_step(margin_budget / margin_per_unit, step)
+    units = min(by_risk, by_margin)
+    size = _decimal(units)
+
+    warning = None
+    if by_risk <= 0:
+        warning = "The smallest size exceeds the configured risk limit."
+    elif by_margin <= 0:
+        warning = "The smallest size exceeds the configured margin budget."
 
     data = {
-        "instrument": str(instrument).upper(),
-        "base_currency": base_currency,
-        "quote_currency": quote_currency,
-        "account_currency": account_currency,
+        "instrument": base + quote,
+        "base_currency": base,
+        "quote_currency": quote,
+        "account_currency": home,
         "account_size": account_size,
         "risk_percent": risk * 100,
-        "max_risk": round(max_risk, 2),
+        "max_risk": round(float(max_risk), 2),
         "leverage": leverage,
         "entry": entry,
         "stop": stop,
         "target": target,
         "direction": direction,
-        "stop_pips": round(risk_per_unit_quote / pip_size, 2),
-        "target_pips": round(reward_per_unit_quote / pip_size, 2),
+        "pip_size": pip_size,
+        "stop_pips": round(float(stop_distance / _decimal(pip_size)), 2),
+        "target_pips": round(float(reward_distance / _decimal(pip_size)), 2),
+        "spread_pips": spread_pips,
+        "commission_per_lot_quote": commission_per_lot_quote,
+        "quote_to_account_rate": rate,
+        "rate_source": rate_source,
+        "unit_step": unit_step,
         "risk_based_max_units": by_risk,
-        "leverage_based_max_units": by_leverage,
-        "position_size": position_size,
-        "limited_by_leverage": by_leverage < by_risk,
-        "notional_account": round(position_size * entry / quote_per_account, 2),
-        "planned_risk": round(planned_risk, 2),
-        "potential_reward": round(potential_reward, 2),
-        "risk_reward_ratio": round(reward_per_unit_quote / risk_per_unit_quote, 2),
+        "margin_based_max_units": by_margin,
+        "position_size": units,
+        "lots": float(size / LOT_UNITS),
+        "limited_by_margin": by_margin < by_risk,
+        "notional_account": round(float(size * _decimal(entry) * _decimal(rate)), 2),
+        "max_margin_fraction": max_margin_fraction,
+        "margin_budget": round(float(margin_budget), 2),
+        "planned_margin": round(float(size * margin_per_unit), 2),
+        "planned_risk": round(float(size * risk_per_unit), 2),
+        "potential_reward": round(float(size * reward_per_unit), 2),
+        "risk_reward_ratio": round(float(reward_per_unit / risk_per_unit), 2),
+        "warning": warning,
     }
     summary = (
-        f"### [{data['instrument']}] {base_currency} / {quote_currency}\n"
-        f"### [ACCOUNT CURRENCY] {account_currency}\n"
+        f"### [{base + quote}] {base} / {quote}\n"
+        f"### [ACCOUNT CURRENCY] {home}\n"
         f"### [ACCOUNT SIZE] {account_size:,.2f} | [ACCOUNT RISK] {risk * 100:g}%\n\n"
         f"### [TRADE CALCULATIONS]\n"
         f" | Direction: {direction}\n"
         f" | Entry | Stop | TP: {entry} | {stop} | {target}\n"
         f" | Stop | Target: {data['stop_pips']} | {data['target_pips']} pips\n"
-        f" | Position size: {position_size} {base_currency}\n"
-        f" | Planned risk: {data['planned_risk']:.2f} {account_currency}\n"
+        f" | Position size: {units:,} {base} ({data['lots']:g} lots)\n"
+        f" | Exchange rate: {rate:.6g} {home} per {quote} ({rate_source})\n"
+        f" | Planned risk: {data['planned_risk']:.2f} {home}\n"
+        f" | Planned margin: {data['planned_margin']:.2f} {home} at {leverage:g}:1\n"
         f" | Risk | Reward: {data['risk_reward_ratio']:.2f}R\n"
-        f" | Limited by leverage: {'yes' if data['limited_by_leverage'] else 'no'}"
+        f" | Limited by margin: {'yes' if data['limited_by_margin'] else 'no'}\n"
+        f" | Warning: {warning or 'None'}"
     )
     return data, summary
 
@@ -315,18 +442,21 @@ def position_calculator(account: dict, instrument: dict, trade: dict):
     instrument_type = instrument.get("type", instrument.get("instrument_type"))
     name = instrument.get("instrument_name", instrument.get("name"))
     if instrument_type == "forex":
+        pair = instrument.get("symbol")
+        if instrument.get("base_currency") and instrument.get("quote_currency"):
+            pair = instrument["base_currency"] + instrument["quote_currency"]
         return forex_entry(
             account,
             entry=trade.get("entry"),
             stop=trade.get("stop"),
             target=trade.get("target"),
-            quote_per_account=trade.get("quote_per_account"),
+            pair=pair,
+            quote_to_account_rate=trade.get("quote_to_account_rate"),
             pip_size=instrument.get("pip_size"),
-            whole_units=bool(instrument.get("whole_units", True)),
             leverage=trade.get("leverage"),
-            instrument=instrument.get("symbol", "CUSTOM"),
-            base_currency=instrument.get("base_currency", "BASE"),
-            quote_currency=instrument.get("quote_currency", "QUOTE"),
+            unit_step=instrument.get("unit_step", 1),
+            spread_pips=trade.get("spread_pips", 0),
+            commission_per_lot_quote=instrument.get("commission_per_lot_quote", 0),
         )
     if instrument_type == "futures":
         return futures_entry(
@@ -364,7 +494,7 @@ if __name__ == "__main__":
         stop=25118,
         target=25045,
         instrument="FDX",
-        quote_currency="GBP",
+        quote_currency="EUR",
         quote_to_account_rate=0.84,  # GBP per EUR; update before trade
         initial_margin_quote=915.9444,  # enter current broker margin
         commission_round_turn_quote=1.5,  # enter your actual costs

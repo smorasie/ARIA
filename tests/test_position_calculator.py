@@ -1,9 +1,12 @@
 """Position-calculator tests. Expected values are worked out by hand in comments."""
 
 import math
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from aria import exchange_rates as rates
+from aria.local import database
 from aria.position_calculator import forex_entry, futures_entry, position_calculator
 
 # Micro E-mini S&P 500 style spec: $5 multiplier, 0.25 tick -> $1.25 per tick.
@@ -295,105 +298,180 @@ def test_futures_rejects_invalid_accounts(account):
 # ----------------------------------------------------------------------- forex
 
 
-def test_forex_risk_limited_position():
-    # EURUSD on a USD account (quote_per_account = 1), leverage 30.
-    # Max risk 10,000 * 1% = 100 USD; stop 0.0020 -> 50,000 units.
-    # Leverage cap = 10,000 * 30 / 1.1000 = 272,727 units.
-    data, summary = forex_entry(
-        _account(leverage=30),
-        entry=1.1000,
-        stop=1.0980,
-        target=1.1040,
-        quote_per_account=1,
-        instrument="eurusd",
-        base_currency="EUR",
-        quote_currency="USD",
-    )
+@pytest.fixture
+def saved_rates(tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "rates.sqlite3")
+    database.initialize_database("personal")
 
-    assert data["direction"] == "long"
+
+def _forex(account=None, **values):
+    trade = {"entry": 1.1000, "stop": 1.0980, "target": 1.1040, "pair": "EURUSD"}
+    return forex_entry(account or _account(), **{**trade, **values})
+
+
+def test_forex_risk_limited_position():
+    # Max risk 100 USD; stop 0.0020 -> 50,000 units. Margin 50,000 * 1.1 / 30.
+    data, summary = _forex(pair="eur/usd")
+
+    assert data["instrument"] == "EURUSD"
     assert (data["stop_pips"], data["target_pips"]) == (20, 40)
     assert data["position_size"] == 50_000
-    assert data["leverage_based_max_units"] == 272_727
-    assert data["limited_by_leverage"] is False
+    assert data["lots"] == 0.5
+    assert data["leverage"] == 30
+    assert data["planned_margin"] == 1833.33
     assert data["planned_risk"] == 100
     assert data["potential_reward"] == 200
     assert data["risk_reward_ratio"] == 2
-    assert "Planned risk: 100.00 USD" in summary
+    assert data["limited_by_margin"] is False
+    assert "50,000 EUR (0.5 lots)" in summary
 
 
-def test_forex_leverage_cap_uses_notional_in_account_currency():
-    # GBPJPY on a GBP account, 209.45 JPY per GBP, no leverage.
-    # By risk: 50 GBP * 209.45 / 0.22 = 47,602 units.
-    # Leverage cap: 5,000 GBP * 1 * 209.45 / 209.52 = 4,998 units.
-    # Planned risk: 4,998 * 0.22 / 209.45 = 5.25 GBP.
-    data, summary = forex_entry(
-        _account(size=5_000, currency="GBP", leverage=1),
-        entry=209.520,
-        stop=209.300,
-        target=209.590,
-        quote_per_account=209.45,
-        pip_size=0.01,
-        instrument="GBPJPY",
-        base_currency="GBP",
-        quote_currency="JPY",
+@pytest.mark.parametrize(
+    ("pair", "leverage"), [("EURUSD", 30), ("GBPJPY", 30), ("AUDUSD", 20)]
+)
+def test_forex_default_leverage_follows_the_pair(saved_rates, pair, leverage):
+    data, _ = _forex(pair=pair, quote_to_account_rate=None if "USD" in pair else 0.0064)
+    assert data["leverage"] == leverage
+
+
+def test_forex_margin_cap_limits_the_size():
+    # Budget 10,000 * 0.2 = 2,000; margin per unit 1.1 / 10 = 0.11 -> 18,181 units.
+    account = {**_account(leverage=10), "max_margin_fraction": 0.2}
+    data, _ = _forex(account)
+
+    assert data["margin_based_max_units"] == 18_181
+    assert data["position_size"] == 18_181
+    assert data["limited_by_margin"] is True
+    assert data["planned_margin"] <= 2_000
+
+
+def test_forex_home_base_currency_uses_the_price_at_the_stop():
+    # GBP account, GBPJPY: no rate needed. Stop 0.50 JPY, converted at 199.50.
+    # 100 GBP * 199.5 / 0.5 = 39,900 units, so a stopped trade loses exactly 100.
+    data, _ = _forex(
+        _account(currency="GBP"),
+        pair="GBPJPY",
+        entry=200.00,
+        stop=199.50,
+        target=201.00,
     )
 
-    assert data["risk_based_max_units"] == 47_602
-    assert data["leverage_based_max_units"] == 4_998
-    assert data["position_size"] == 4_998
-    assert data["limited_by_leverage"] is True
-    assert data["planned_risk"] == 5.25
-    assert data["notional_account"] <= 5_000
-    assert data["risk_reward_ratio"] == 0.32
-    assert "Planned risk: 5.25 GBP" in summary
+    assert data["pip_size"] == 0.01
+    assert data["stop_pips"] == 50
+    assert data["position_size"] == 39_900
+    assert data["planned_risk"] == 100
+    assert data["rate_source"] == "pair price"
 
 
-def test_forex_short_and_explicit_leverage_override():
-    data, _ = forex_entry(
-        _account(leverage=1),
-        entry=1.1000,
-        stop=1.1020,
-        target=1.0960,
-        quote_per_account=1,
-        leverage=30,
+def test_forex_cross_pair_reads_the_saved_rate(saved_rates):
+    # GBP account, EURJPY, 0.005 GBP per JPY. Risk per unit 0.50 * 0.005 = 0.0025.
+    rates.save_rate("JPY", "GBP", 0.005)
+    data, summary = _forex(
+        _account(currency="GBP"),
+        pair="EURJPY",
+        entry=170.00,
+        stop=169.50,
+        target=171.00,
     )
-    assert data["direction"] == "short"
-    assert data["position_size"] == 50_000
+
+    assert data["position_size"] == 40_000
+    assert data["rate_source"] == "saved JPY rate"
+    assert "0.005 GBP per JPY" in summary
 
 
-def test_forex_zero_size_does_not_divide_by_zero():
-    data, _ = forex_entry(
-        _account(size=1, risk=0.0001),
-        entry=1.1000,
-        stop=1.0980,
-        target=1.1040,
-        quote_per_account=1,
+def test_forex_cross_pair_can_use_the_base_rate(saved_rates):
+    # 0.85 GBP per EUR at a price of 170 -> 0.005 GBP per JPY.
+    rates.save_rate("EUR", "GBP", 0.85)
+    data, _ = _forex(
+        _account(currency="GBP"),
+        pair="EURJPY",
+        entry=170.00,
+        stop=169.50,
+        target=171.00,
     )
+    assert data["position_size"] == 40_000
+    assert data["rate_source"] == "saved EUR rate"
+
+
+@pytest.mark.parametrize("age_hours", [None, 13])
+def test_forex_asks_for_a_missing_or_old_rate(saved_rates, age_hours):
+    if age_hours:
+        then = datetime.now(timezone.utc) - timedelta(hours=age_hours)
+        rates.save_rate("USD", "GBP", 0.79, now=then)
+    with pytest.raises(ValueError, match="GBP per 1 USD"):
+        _forex(_account(currency="GBP"))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"pair": "GBPUSD", "quote_to_account_rate": 1.27},  # upside down
+        {"pair": "EURGBP", "quote_to_account_rate": 1.27},  # should be 1
+    ],
+)
+def test_forex_refuses_a_rate_that_contradicts_the_pair(saved_rates, values):
+    with pytest.raises(ValueError, match="quote_to_account_rate"):
+        _forex(
+            _account(currency="GBP"), entry=1.27, stop=1.268, target=1.275, **values
+        )
+
+
+def test_forex_refuses_saved_rates_that_contradict_the_price(saved_rates):
+    rates.save_rate("EUR", "GBP", 0.85)
+    rates.save_rate("USD", "GBP", 1.27)  # typed upside down
+    with pytest.raises(ValueError, match="imply a price"):
+        _forex(_account(currency="GBP"))
+
+
+def test_forex_costs_count_towards_risk_and_come_off_reward():
+    # Per lot: 1 pip spread (10 USD) + 7 USD = 0.00017 per unit.
+    # floor(100 / 0.00217) = 46,082.
+    data, _ = _forex(spread_pips=1, commission_per_lot_quote=7)
+
+    assert data["position_size"] == 46_082
+    assert data["planned_risk"] == 100
+    assert data["risk_reward_ratio"] == 1.76
+
+
+def test_forex_rounds_down_to_the_size_step():
+    data, _ = _forex(spread_pips=1, unit_step=1_000)
+    assert data["position_size"] == 47_000
+    assert data["lots"] == 0.47
+
+
+def test_forex_exact_size_is_not_rounded_down():
+    # 127 / 0.001 is exactly 127,000; float arithmetic can give 126,999.
+    data, _ = _forex(_account(size=12_700), stop=1.0990)
+    assert data["position_size"] == 127_000
+
+
+def test_forex_zero_size_warns():
+    data, _ = _forex(_account(size=1, risk=0.0001))
     assert data["position_size"] == 0
     assert data["planned_risk"] == 0
-    assert data["risk_reward_ratio"] == 2
+    assert "risk limit" in data["warning"]
 
 
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
-        ({"quote_per_account": 0}, "quote_per_account"),
+        ({"pair": "EURXYZ"}, "ISO 4217"),
+        ({"pair": "EUREUR"}, "two different"),
+        ({"pair": "EUR"}, "two currency codes"),
+        ({"quote_to_account_rate": 0}, "quote_to_account_rate"),
         ({"pip_size": 0}, "pip_size"),
         ({"leverage": 0.5}, "leverage"),
+        ({"unit_step": 0}, "unit_step"),
+        ({"spread_pips": -1}, "spread_pips"),
+        ({"spread_pips": 40}, "does not cover"),
+        ({"max_margin_fraction": 2}, "max_margin_fraction"),
         ({"stop": 1.1000}, "Stop cannot equal entry"),
         ({"target": 1.0990}, "profitable side"),
     ],
 )
 def test_forex_rejects_invalid_inputs(overrides, message):
-    values = {
-        "entry": 1.1000,
-        "stop": 1.0980,
-        "target": 1.1040,
-        "quote_per_account": 1,
-        **overrides,
-    }
     with pytest.raises(ValueError, match=message):
-        forex_entry(_account(), **values)
+        _forex(**overrides)
 
 
 # ------------------------------------------------------------------ dispatcher
@@ -425,10 +503,8 @@ def test_dispatcher_accepts_database_style_instrument_rows():
         "base_currency": "EUR",
         "quote_currency": "USD",
         "pip_size": 0.0001,
-        "whole_units": 1,
     }
-    trade = {"entry": 1.1000, "stop": 1.0980, "target": 1.1040,
-             "quote_per_account": 1}
+    trade = {"entry": 1.1000, "stop": 1.0980, "target": 1.1040}
 
     data, _ = position_calculator(_account(leverage=30), forex_row, trade)
     assert data["position_size"] == 50_000
