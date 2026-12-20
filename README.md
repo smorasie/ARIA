@@ -271,7 +271,8 @@ optional. The plan is sized as soon as the instrument is saved.
 when, with the planned values as defaults. One account can't
 hold a long and a short live on the same instrument. Plans in either direction are fine.
 A live trade can't be deleted or marked not taken: close it.
-If you made a plan live by mistake, say `back to plan <trade ID>` or run `aria back-to-plan`.
+To close a position, say `close position` or `close <trade ID>` and ARIA asks for the price
+and time. If you made a plan live by mistake, say `back to plan <trade ID>` or run `aria back-to-plan`.
 ARIA warns when the margin of your live positions plus a new one would pass the account's
 margin cap, both when planning and before going live (where Enter then means no).
 It won't let a position go live if the balance not already held as margin can't cover it.

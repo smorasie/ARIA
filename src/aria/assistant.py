@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Literal
 
 from aria import account_repository as accounts
-from aria import account_scope, console, dashboard, insight_questions, insight_report, periods
+from aria import account_scope, closing, console, dashboard, insight_questions, insight_report, periods
 from aria import instrument_text
 from aria import journal as journals
 from aria import positions
@@ -330,6 +330,15 @@ _BACK_TO_PLAN_COMMAND = re.compile(
     rf"(?: (?P<second>{journals.TRADE_ID}))?[.!]?",
     re.IGNORECASE,
 )
+# A request to close, with no prices in it. "Closed at 6860 at 09:30" is read elsewhere.
+_CLOSE_COMMAND = re.compile(
+    rf"(?:(?:can|could) (?:we|you|i) |i(?: want| would like|'d like) to |let'?s )?(?:please )?"
+    rf"close(?: out)?(?: (?:the|my|this|a|that))?(?: (?:live|open))?"
+    rf"(?: (?:position|trade|pos))?(?: (?P<id>{journals.TRADE_ID}))?"
+    rf"(?: (?:(?:on|in) )?(?P<symbol>(?-i:[A-Z][A-Z0-9]{{1,7}})))?(?: (?:position|trade))?"
+    rf"(?: now)?(?: please)?[?.!]*",
+    re.IGNORECASE,
+)
 _SLASH_COMMAND = re.compile(r"/[a-z]+(?:\s.*)?", re.IGNORECASE)
 ACCOUNT_COMMANDS = ("/accounts", "/archive", "/restore", "/reset")
 ADMIN_REPLY = (
@@ -384,6 +393,8 @@ def _result_reply(result_text: str) -> str | None:
         result = json.loads(result_text)
     except ValueError:
         return None
+    if isinstance(result, dict) and result.get("ask_user"):
+        return result["ask_user"]
     if isinstance(result, dict) and result.get("needs_instrument"):
         return result["needs_instrument"]
     if not isinstance(result, dict) or not result.get("shown_to_user"):
@@ -845,6 +856,15 @@ class Conversation:
                     match["first"] or match["second"], key, match["time"]
                 )
                 reply = f"Trade {trade_id} is now live." if trade_id else "Nothing was changed."
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if match := _CLOSE_COMMAND.fullmatch(text.strip()):
+            try:
+                if key is None:
+                    raise accounts.AccountNotFoundError("Set up an account first.")
+                trade_id = closing.close_position(match["id"], key, match["symbol"])
+                reply = "That's in your journal now." if trade_id else "Nothing was changed."
             except (ValueError, LookupError, RuntimeError, OSError) as error:
                 reply = str(error)
             return self._reply(reply)

@@ -367,3 +367,67 @@ def test_a_made_up_position_from_the_model_is_replaced(folder):
     reply = conversation.send("anything on?")
 
     assert "MES long" in reply and "GBPEUR" not in reply
+
+
+@pytest.mark.parametrize(
+    "text", ["close position", "can we close the position?", "close {}", "close NQ",
+             "I want to close my trade {}"],
+)
+def test_closing_asks_the_user_for_everything(folder, monkeypatch, text):
+    account = _account()
+    trade = _plan(account, symbol="NQ", margin=500)
+    journals.go_live(trade, opened_at=NOW, quantity=1, actual_entry=6851)
+    asked = []
+
+    def answer(prompt=""):
+        asked.append(prompt)
+        if "Closing price" in prompt:
+            return "6860"
+        if "[y/N]" in prompt:
+            return "y"
+        return ""
+
+    monkeypatch.setattr("builtins.input", answer)
+
+    assert _say(account, text.format(trade)) == "That's in your journal now."
+
+    assert any("Closing price" in prompt for prompt in asked)
+    journal = journals.load_journal(trade)
+    assert journal["execution"]["status"] == "closed"
+    assert (journal["execution"]["actual_entry"], journal["result"]["exit_price"]) == (6851, 6860)
+
+
+def test_with_two_positions_closing_asks_which(folder, monkeypatch):
+    account = _account()
+    first, second = _plan(account, margin=500), _plan(account, symbol="NQ", minute=1, margin=500)
+    journals.go_live(first, opened_at=NOW)
+    journals.go_live(second, opened_at=NOW)
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
+
+    assert _say(account, "close position") == "Nothing was changed."
+
+    assert "Trade ID to close" in asked[0]
+    assert len(journals.live_journals()) == 2
+
+
+@pytest.mark.parametrize(
+    ("said", "price", "expected"),
+    [("22:52", 6843, "Which position?"), ("close NQ at 22:52", 6843, "What price did you close")],
+)
+def test_the_model_cannot_pick_the_position_or_the_price(folder, said, price, expected):
+    account = _account()
+    first, second = _plan(account, margin=500), _plan(account, symbol="NQ", minute=1, margin=500)
+    journals.go_live(first, opened_at=NOW)
+    journals.go_live(second, opened_at=NOW)
+    runner = ToolRunner(account["account_key"])
+    runner.record_user_message("entry 6850 stop 6843 target 6864")
+    for text in ("hello", "how are you", said):
+        runner.record_user_message(text)
+
+    result = json.loads(runner.run("close_trade", {
+        "trade_id": second, "closing_price": price, "closing_time": "22:52",
+    }))
+
+    assert result["ask_user"].startswith(expected)
+    assert len(journals.live_journals()) == 2

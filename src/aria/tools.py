@@ -561,6 +561,21 @@ class ToolRunner:
         journal = journals.load_journal(trade_id)
         journals.require_account(journal, account["account_key"])
         date = journal["metadata"]["date"]
+        # Only what was said about this close counts. A model once used the stop price
+        # from the plan as the closing price, and picked one of two positions itself.
+        recent = " ".join(self._user_text[-3:])
+        live_now = journals.live_journals(account["account_key"])
+        symbol = journal["instrument"]["symbol"].casefold()
+        same = [j for j in live_now if j["instrument"]["symbol"].casefold() == symbol]
+        if len(live_now) > 1 and trade_id not in recent and not (len(same) == 1 and symbol in recent):
+            listed = ", ".join(f"{j['trade_id']} ({j['instrument']['symbol']})" for j in live_now)
+            question = f"Which position? {listed}. Say: close <trade ID>."
+            return {"error": "No position was named.", "ask_user": question}
+        # A number never said is refused below. One said earlier for something else is asked for.
+        price = self._stated_number("closing_price", closing_price)
+        if price not in {float(n.replace(",", "")) for n in _NUMBER_PATTERN.findall(recent)}:
+            question = f"What price did you close {trade_id} at? Or say: close {trade_id}."
+            return {"error": "No closing price was given for this close.", "ask_user": question}
         closing_price = self._stated_number("closing_price", closing_price)
         live = journal["execution"]["status"] == journals.STATUS_LIVE
         opened_at = journals.trade_times(journal)[0] if live else None
