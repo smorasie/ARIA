@@ -391,6 +391,11 @@ def planned_journals(account_id: str | None = None) -> list[dict]:
     return _with_status(STATUS_PLANNED, account_id)
 
 
+def closed_journals(account_id: str | None = None) -> list[dict]:
+    """Return closed trades, oldest first; for one account if given."""
+    return _with_status(STATUS_CLOSED, account_id)
+
+
 def live_journals(account_id: str | None = None) -> list[dict]:
     """Return open positions, oldest first; for one account if given."""
     return _with_status(STATUS_LIVE, account_id)

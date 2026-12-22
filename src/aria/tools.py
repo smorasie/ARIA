@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 from aria import account_repository as accounts
-from aria import analysis
+from aria import agents, analysis
 from aria import console
 from aria import exchange_rates as rates
 from aria import forex
@@ -671,6 +671,7 @@ class ToolRunner:
         )
         rule_book.show_after_close(account, closed)
         prompts.offer_balance_update(account["account_key"], closed)
+        agents.offer_after_close(closed)
         return {"shown_to_user": True, "trade_id": trade_id, "outcome": outcome["outcome"]}
 
     def _tool_mark_not_taken(self, trade_id=None, reason=None) -> dict:

@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Literal
 
 from aria import account_repository as accounts
-from aria import account_scope, closing, console, dashboard, insight_questions, insight_report, periods
+from aria import account_scope, agents, closing, console, dashboard, insight_questions, insight_report, periods
 from aria import instrument_text
 from aria import journal as journals
 from aria import positions
@@ -339,6 +339,14 @@ _CLOSE_COMMAND = re.compile(
     rf"(?: (?:position|trade|pos))?(?: (?P<id>{journals.TRADE_ID}))?"
     rf"(?: (?:(?:on|in) )?(?P<symbol>(?-i:[A-Z][A-Z0-9]{{1,7}})))?(?: (?:position|trade))?"
     rf"(?: now)?(?: please)?[?.!]*",
+    re.IGNORECASE,
+)
+# "review my last trade", "ask Claude to review 261201-0930". Only these exact shapes run a review.
+_REVIEW_COMMAND = re.compile(
+    rf"(?:please )?(?:(?:ask|have|get) (?P<agent1>[\w-]+) to )?review"
+    rf"(?: (?:the|my|this|that|last|latest|most recent))*"
+    rf"(?: (?P<what>trade|journal))?(?: (?P<id>{journals.TRADE_ID}))?"
+    rf"(?: (?:with|by|using) (?P<agent2>[\w-]+))?[?.!]*",
     re.IGNORECASE,
 )
 _SLASH_COMMAND = re.compile(r"/[a-z]+(?:\s.*)?", re.IGNORECASE)
@@ -858,6 +866,27 @@ class Conversation:
                     match["first"] or match["second"], key, match["time"]
                 )
                 reply = f"Trade {trade_id} is now live." if trade_id else "Nothing was changed."
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if (match := _REVIEW_COMMAND.fullmatch(text.strip())) and (
+            match["what"] or match["id"] or match["agent1"]
+        ):
+            try:
+                if key is None:
+                    raise accounts.AccountNotFoundError("Set up an account first.")
+                agent = agents.find(match["agent1"] or match["agent2"])
+                journal = agents.journal_to_review(match["id"], key)
+                agents.run_review(agent, journal)
+                reply = "That's the review."
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if spoken := agents.addressed(text):
+            agent, question = spoken
+            console.show(f"Asking {agents.connected()[agent]}...")
+            try:
+                reply = f"{agents.connected()[agent]}: {agents.ask(agent, question)}"
             except (ValueError, LookupError, RuntimeError, OSError) as error:
                 reply = str(error)
             return self._reply(reply)

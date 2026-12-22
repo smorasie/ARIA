@@ -638,3 +638,61 @@ def test_aria_opens_the_app_in_a_terminal_and_plain_chat_on_request(workspace, m
     monkeypatch.setattr("builtins.input", lambda _="": (_ for _ in ()).throw(EOFError))
     assert cli.main(["chat", "--plain"]) == 1
     assert opened == [None, "other"]
+
+
+def test_start_offers_to_connect_an_installed_agent_and_asks_for_its_name(ready, monkeypatch):
+    from aria import agents
+    from aria.tui.dialogs import AgentNameDialog, ChoiceDialog
+
+    monkeypatch.setattr(agents, "installed", lambda: ["claude"])
+    checked = []
+    monkeypatch.setattr(agents, "check_connection", lambda key: checked.append(key) or "OK")
+
+    async def script(app, user):
+        pass
+
+    app = AriaApp(client=Model(), loading_seconds=0)
+
+    async def run():
+        async with app.run_test(size=(140, 44)) as pilot:
+            for expected in (ChoiceDialog, AgentNameDialog):
+                for _ in range(200):
+                    await pilot.pause(0.02)
+                    if isinstance(app.screen, expected):
+                        break
+                assert isinstance(app.screen, expected)
+                if expected is ChoiceDialog:
+                    assert "Claude Code" in app.screen.title_text
+                    await pilot.press("up", "enter")  # "Yes"
+                else:
+                    assert app.screen.query_one("#name").value == "Claude"
+                    app.screen.query_one("#name").value = "Coach"
+                    await pilot.click("#save")
+            for _ in range(100):
+                await pilot.pause(0.02)
+                if checked:
+                    break
+
+    asyncio.run(run())
+    assert agents.connected() == {"claude": "Coach"}
+    assert checked == ["claude"]
+
+
+def test_declining_the_offer_is_remembered(ready, monkeypatch):
+    from aria import agents
+    from aria.tui.dialogs import ChoiceDialog
+
+    monkeypatch.setattr(agents, "installed", lambda: ["codex"])
+    app = AriaApp(client=Model(), loading_seconds=0)
+
+    async def run():
+        async with app.run_test(size=(140, 44)) as pilot:
+            for _ in range(200):
+                await pilot.pause(0.02)
+                if isinstance(app.screen, ChoiceDialog):
+                    break
+            await pilot.press("enter")  # the highlighted answer is "No"
+            await pilot.pause(0.3)
+
+    asyncio.run(run())
+    assert agents.to_offer() == [] and agents.connected() == {}

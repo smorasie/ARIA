@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from aria import account_repository as accounts
 from aria import account_admin, account_scope, account_setup
-from aria import analysis
+from aria import agents, analysis
 from aria import assistant
 from aria import exchange_rates as rates
 from aria import forex
@@ -489,6 +489,7 @@ def _close(args) -> int:
     print(f"Journal updated: {journals.journal_path(trade_id)}")
     rule_book.show_after_close(account, closed_journal)
     prompts.offer_balance_update(account["account_key"], closed_journal)
+    agents.offer_after_close(closed_journal)
     return 0
 
 
@@ -640,6 +641,48 @@ def _stats(args) -> int:
     return 0
 
 
+def _agents(args) -> int:
+    found = agents.installed()
+    connected = agents.connected()
+    if args.action == "connect":
+        pending = [key for key in found if key not in connected]
+        if not pending:
+            print("Nothing to connect." if found else "Neither Claude Code nor Codex is installed.")
+            return 0
+        agents.connect_in_terminal(pending)
+        return 0
+    if args.action == "forget":
+        key = agents.forget(args.name)
+        print(f"{agents.title(key)} will start a new conversation at its next review.")
+        return 0
+    if args.action == "disconnect":
+        key = agents.disconnect(args.name)
+        print(f"{agents.title(key)} is disconnected. Nothing more will be sent to it.")
+        return 0
+    if not found:
+        print("Neither Claude Code nor Codex is installed on this computer.")
+    for key in found:
+        state = f"connected as {connected[key]}" if key in connected else "not connected"
+        print(f"{agents.title(key)}: {state}")
+    if found and len(connected) < len(found):
+        print("Run: aria agents connect")
+    return 0
+
+
+def _ask(args) -> int:
+    print(agents.ask(agents.find(args.name), " ".join(args.question)))
+    return 0
+
+
+def _review(args) -> int:
+    account = _selected(args)
+    if account is None:
+        raise accounts.AccountNotFoundError("No account exists.")
+    journal = agents.journal_to_review(args.trade_id, account["account_key"])
+    agents.run_review(agents.find(args.agent), journal)
+    return 0
+
+
 def _in_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
@@ -680,6 +723,28 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--account", help="the account for a plain chat, such as live-us")
     chat.add_argument("--plain", action="store_true", help="simple text chat, without the app")
     chat.set_defaults(handler=_chat)
+
+    agent_parser = commands.add_parser(
+        "agents", help="connect Claude Code or Codex to review your closed journals"
+    )
+    agent_parser.set_defaults(handler=_agents, action=None)  # no action lists them
+    agent_commands = agent_parser.add_subparsers(dest="action")
+    agent_commands.add_parser("connect", help="connect the ones found on this computer")
+    leaving = agent_commands.add_parser("disconnect", help="stop sending journals to one")
+    leaving.add_argument("name")
+    forgetting = agent_commands.add_parser(
+        "forget", help="make one start a new conversation, forgetting earlier reviews"
+    )
+    forgetting.add_argument("name")
+    asking = commands.add_parser("ask", help="ask a connected agent a question")
+    asking.add_argument("name", help="the name you gave it")
+    asking.add_argument("question", nargs="+")
+    asking.set_defaults(handler=_ask)
+    reviewing = commands.add_parser("review", help="send a closed journal to a connected agent")
+    reviewing.add_argument("trade_id", nargs="?", help="defaults to the latest closed trade")
+    reviewing.add_argument("--agent", help="the name you gave it, if more than one is connected")
+    reviewing.add_argument("--account", help="the account, such as live-us")
+    reviewing.set_defaults(handler=_review)
 
     account = commands.add_parser("account", help="list, add, assign, archive or reset accounts")
     account_commands = account.add_subparsers(dest="action", required=True)

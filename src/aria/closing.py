@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 
 from aria import account_repository as accounts
-from aria import console, forex, prompts, rule_book
+from aria import agents, console, forex, prompts, rule_book
 from aria import journal as journals
 
 
@@ -113,4 +113,5 @@ def close_position(
     )
     rule_book.show_after_close(account, closed)
     prompts.offer_balance_update(account_id, closed)
+    agents.offer_after_close(closed)
     return trade_id

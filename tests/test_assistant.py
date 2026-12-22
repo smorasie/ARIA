@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from aria import account_repository as accounts
-from aria import assistant, cli
+from aria import agents, assistant, cli
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
@@ -782,3 +782,42 @@ def test_chat_exits_cleanly(ready, monkeypatch, capsys):
     assert cli.main(["chat", "--model", "some-model"]) == 0
 
     assert "some-model" in capsys.readouterr().out
+
+
+def test_asking_in_chat_to_review_a_trade_sends_it_to_the_named_agent(ready, answers, monkeypatch):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", -20.5)
+    monkeypatch.setattr(agents, "installed", lambda: ["claude"])
+    agents.connect("claude", "Coach")
+    sent = []
+    monkeypatch.setattr(agents, "review", lambda key, journal: sent.append((key, journal["trade_id"])) or "Fine.")
+    model = ScriptedModel()
+
+    reply = assistant.Conversation(model).send("ask coach to review my last trade")
+
+    assert reply == "That's the review."
+    assert sent == [("claude", "261101-0900")]
+    assert model.seen == []  # the model was never involved
+
+
+def test_review_in_chat_without_an_agent_explains_how_to_connect(ready, answers):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", -20.5)
+
+    reply = assistant.Conversation(ScriptedModel()).send("review my last trade")
+
+    assert "aria agents connect" in reply
+
+
+def test_a_message_to_an_agent_in_chat_goes_to_that_agent_and_not_the_model(ready, monkeypatch):
+    monkeypatch.setattr(agents, "installed", lambda: ["claude"])
+    agents.connect("claude", "Coach")
+    asked = []
+    monkeypatch.setattr(agents, "ask", lambda key, question: asked.append((key, question)) or "Wait for the retest.")
+    model = ScriptedModel()
+
+    reply = assistant.Conversation(model).send("ask Coach why I keep chasing entries")
+
+    assert reply == "Coach: Wait for the retest."
+    assert asked == [("claude", "why I keep chasing entries")]
+    assert model.seen == []
