@@ -142,10 +142,8 @@ Footer { background: $surface; padding: 0 1; }
 /* The loading screen */
 LoadingScreen { align: center middle; }
 #loading {
-    width: 64;
-    max-width: 95%;
-    height: auto;
-    max-height: 100%;
+    width: 100%;
+    height: 100%;
     padding: 1 2;
     background: $surface;
     border: round $accent;
@@ -153,7 +151,8 @@ LoadingScreen { align: center middle; }
     border-title-style: bold;
     align-horizontal: center;
 }
-#loading-steps { width: 100%; height: auto; }
+#loading #braille-mascot { width: 100%; height: 1fr; max-height: 100%; }
+#loading-steps { width: 100%; height: auto; margin-top: 1; }
 .-tiny #loading #braille-mascot { display: none; }
 
 /* Pop-up windows */

@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from aria import account_repository as accounts
-from aria import assistant, cli
+from aria import agents, assistant, cli
 from aria import exchange_rates as rates
 from aria import instrument_repository as instruments
 from aria import journal as journals
@@ -296,7 +296,7 @@ def test_closed_trade_prices_cannot_start_a_new_plan(ready, answers):
     _planned(ready, answers)
     runner = ToolRunner()
     runner.record_user_message(CLOSE_TEXT)
-    answers("y", "n")
+    answers("", "", "", "", "y", "n")  # four review questions skipped
     closed = json.loads(
         runner.run("close_trade", {**CLOSE_ARGS, "notes": ["Waited for confirmation"]})
     )
@@ -379,7 +379,9 @@ CLOSE_ARGS = {
 
 def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, capsys):
     path = _planned(ready, answers)
-    answers("y", "n")  # confirm, keep the balance; the saved rate is fresh, so no rate question
+    # followed the plan, mistakes, feelings, lesson, confirm, keep the balance;
+    # the saved rate is fresh, so no rate question
+    answers("n", "Chased the entry", "", "Nervous", "", "Wait for the retest", "", "y", "n")
     # The model tries to reword the notes; Python uses the user's own bullets instead.
     model = ScriptedModel(
         _extracted(notes=["I displayed admirable patience."], **CLOSE_ARGS),
@@ -400,6 +402,10 @@ def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, cap
         "Waited for confirmation",
         "Took profit early",
     ]
+    assert journal["review"]["followed_plan"] is False
+    assert journal["review"]["mistakes"] == ["Chased the entry"]
+    assert journal["review"]["emotional_state"] == ["Nervous"]
+    assert journal["review"]["lesson"] == ["Wait for the retest"]
 
 
 def _close_as_journal(path, trade_id, net_pnl):
@@ -486,7 +492,7 @@ def test_invented_closing_details_are_refused(ready, answers, change, message):
 def test_declining_a_close_leaves_the_journal_unchanged(ready, answers):
     path = _planned(ready, answers)
     original = path.read_bytes()
-    answers("n")
+    answers("", "", "", "", "n")
     model = ScriptedModel(_extracted(**CLOSE_ARGS), _say("OK."))
 
     assistant.Conversation(model).send(CLOSE_TEXT)
@@ -496,7 +502,7 @@ def test_declining_a_close_leaves_the_journal_unchanged(ready, answers):
 
 def test_negative_platform_pnl_keeps_its_sign(ready, answers):
     path = _planned(ready, answers)
-    answers("y", "n")
+    answers("", "", "", "", "y", "n")  # four review questions skipped
     model = ScriptedModel(_extracted(realised_pnl=42.5, **CLOSE_ARGS), _say("OK."))
 
     assistant.Conversation(model).send(f"{CLOSE_TEXT}\nPlatform says -42.5")
@@ -591,9 +597,10 @@ def test_new_account_needs_all_details(workspace, answers):
 def test_unknown_instrument_lists_what_is_saved(ready, answers):
     model = ScriptedModel(_call("plan_trade", **{**PLAN_ARGS, "symbol": "DAX"}), _say("?"))
 
-    assistant.Conversation(model).send(PLAN_TEXT)
+    reply = assistant.Conversation(model).send(PLAN_TEXT.replace("TEST", "DAX"))
 
-    assert _results(model)[0]["saved_instruments"] == ["TEST"]
+    assert "For DAX I still need" in reply
+    assert "Already saved: TEST" in reply
 
 
 def test_unknown_tool_and_bad_arguments_are_reported(workspace, answers):
@@ -775,3 +782,42 @@ def test_chat_exits_cleanly(ready, monkeypatch, capsys):
     assert cli.main(["chat", "--model", "some-model"]) == 0
 
     assert "some-model" in capsys.readouterr().out
+
+
+def test_asking_in_chat_to_review_a_trade_sends_it_to_the_named_agent(ready, answers, monkeypatch):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", -20.5)
+    monkeypatch.setattr(agents, "installed", lambda: ["claude"])
+    agents.connect("claude", "Coach")
+    sent = []
+    monkeypatch.setattr(agents, "review", lambda key, journal: sent.append((key, journal["trade_id"])) or "Fine.")
+    model = ScriptedModel()
+
+    reply = assistant.Conversation(model).send("ask coach to review my last trade")
+
+    assert reply == "That's the review."
+    assert sent == [("claude", "261101-0900")]
+    assert model.seen == []  # the model was never involved
+
+
+def test_review_in_chat_without_an_agent_explains_how_to_connect(ready, answers):
+    path = _planned(ready, answers)
+    _close_as_journal(path, "261101-0900", -20.5)
+
+    reply = assistant.Conversation(ScriptedModel()).send("review my last trade")
+
+    assert "aria agents connect" in reply
+
+
+def test_a_message_to_an_agent_in_chat_goes_to_that_agent_and_not_the_model(ready, monkeypatch):
+    monkeypatch.setattr(agents, "installed", lambda: ["claude"])
+    agents.connect("claude", "Coach")
+    asked = []
+    monkeypatch.setattr(agents, "ask", lambda key, question: asked.append((key, question)) or "Wait for the retest.")
+    model = ScriptedModel()
+
+    reply = assistant.Conversation(model).send("ask Coach why I keep chasing entries")
+
+    assert reply == "Coach: Wait for the retest."
+    assert asked == [("claude", "why I keep chasing entries")]
+    assert model.seen == []

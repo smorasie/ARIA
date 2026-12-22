@@ -203,6 +203,9 @@ def test_close_with_prompts_updates_journal(workspace, answers, capsys):
         "",  # P&L not supplied, so calculate it
         "Waited for confirmation", "- Exit was early", "",  # thoughts
         "y",  # followed the plan
+        "Moved the stop", "",  # mistakes
+        "Anxious", "Impatient", "",  # how they felt
+        "Trust the stop", "",  # lesson
     )  # fmt: skip
 
     assert cli.main(["close"]) == 0
@@ -220,6 +223,9 @@ def test_close_with_prompts_updates_journal(workspace, answers, capsys):
         "Exit was early",
     ]
     assert journal["review"]["followed_plan"] is True
+    assert journal["review"]["mistakes"] == ["Moved the stop"]
+    assert journal["review"]["emotional_state"] == ["Anxious", "Impatient"]
+    assert journal["review"]["lesson"] == ["Trust the stop"]
 
 
 def test_close_asks_again_after_typos_and_keeps_notes(workspace, answers, capsys):
@@ -232,7 +238,7 @@ def test_close_asks_again_after_typos_and_keeps_notes(workspace, answers, capsys
         "09:00", "09:40",  # closing time: before opening, then correct
         "abc", "-85.5",  # P&L: not a number, then correct
         "Kept note", "",
-        "",
+        "", "", "", "",  # followed the plan, mistakes, feelings, lesson: skipped
     )  # fmt: skip
 
     assert cli.main(["close"]) == 0
@@ -267,7 +273,7 @@ def test_close_with_flags_and_platform_pnl(workspace, answers, capsys):
     _ready()
     assert cli.main(PLAN) == 0
     _, planned = _only_journal(workspace)
-    answers("", "")  # no thoughts; follow-plan question skipped
+    answers("", "", "", "", "")  # no thoughts; every review question skipped
 
     code = cli.main(["close", planned["trade_id"], "--entry", "20004", "--exit", "20024",
                      "--quantity", "5", "--opened", "09:10", "--closed", "09:40",
@@ -289,7 +295,7 @@ def test_close_with_several_planned_trades_asks_which(workspace, answers, capsys
     other_id = "260101-0000"
     other = {**first, "trade_id": other_id}
     (workspace / f"{other_id}-test.json").write_text(json.dumps(other), encoding="utf-8")
-    answers(other_id, "20004", "19960", "5", "09:10", "09:40", "", "", "")
+    answers(other_id, "20004", "19960", "5", "09:10", "09:40", "", "", "", "", "", "")
 
     assert cli.main(["close"]) == 0
 
@@ -409,7 +415,7 @@ def test_close_asks_for_a_new_rate_when_the_saved_one_is_old(workspace, answers,
     _ready()
     assert cli.main(PLAN) == 0
     _set_rate_age(hours=13)
-    answers("20004", "19960", "5", "09:10", "09:40", "", "0.9", "", "")
+    answers("20004", "19960", "5", "09:10", "09:40", "", "0.9", "", "", "", "", "")
 
     assert cli.main(["close"]) == 0
 
@@ -422,7 +428,7 @@ def test_close_with_platform_pnl_does_not_need_a_rate(workspace, answers):
     _ready()
     assert cli.main(PLAN) == 0
     _set_rate_age(hours=13)
-    answers("20004", "19960", "5", "09:10", "09:40", "-85.5", "", "")
+    answers("20004", "19960", "5", "09:10", "09:40", "-85.5", "", "", "", "", "")
 
     assert cli.main(["close"]) == 0
 

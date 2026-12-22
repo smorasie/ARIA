@@ -10,7 +10,7 @@ from textual.widgets.option_list import Option
 from textual.widgets.selection_list import Selection
 
 from aria import account_repository as accounts
-from aria import chats, prompts
+from aria import agents, chats, prompts
 
 
 def _amount(text: str) -> int | float:
@@ -389,4 +389,28 @@ class ChatNameDialog(Dialog):
         return self.current or ""
 
     def save(self, values: dict) -> str:
+        return values["name"]
+
+
+class AgentNameDialog(Dialog):
+    """Asked after the user agrees to connect an agent. Dismissed with the name, or ``None``."""
+
+    title_text = " Name it "
+    save_label = "Connect"
+    cancel_label = "Back"
+
+    def __init__(self, key: str) -> None:
+        super().__init__()
+        self.key = key
+        self.intro = f"What should ARIA call {agents.title(key)}? You can use it when you ask for a review."
+        self.fields = [("name", "Name", agents.default_name(key), self._clean_name)]
+
+    def _clean_name(self, text: str) -> str:
+        return " ".join(text.split()) or agents.default_name(self.key)
+
+    def initial(self, field_id: str) -> str:
+        return agents.default_name(self.key)
+
+    def save(self, values: dict) -> str:
+        agents.connect(self.key, values["name"])
         return values["name"]

@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 
 from aria.rules import DAY_NAMES, plain
+from aria.currencies import ISO_4217
 
 _WORDS = {
     word: number
@@ -22,14 +23,15 @@ _MAX = (
 )
 _PER_DAY = r"(?:a|per|each|every|in a|in one) day"
 _PER_WEEK = r"(?:a|per|each|every|in a|in one) week"
+_CODES = "|".join(sorted(code.lower() for code in ISO_4217))
 _AMOUNT = (
     r"(?P<sign>[£$€])?(?P<amount>\d[\d,]*(?:\.\d+)?)"
-    r"(?P<unit> ?(?:%|percent|per cent|gbp|usd|eur|pounds|dollars|euros))?"
+    rf"(?P<unit> ?(?:%|percent|per cent|pounds|dollars|euros|(?:{_CODES})\b))?"
 )
-_CURRENCIES = {
-    "£": "GBP", "gbp": "GBP", "pounds": "GBP",
-    "$": "USD", "usd": "USD", "dollars": "USD",
-    "€": "EUR", "eur": "EUR", "euros": "EUR",
+_CURRENCIES = {code.lower(): code for code in ISO_4217} | {
+    "£": "GBP", "pounds": "GBP",
+    "$": "USD", "dollars": "USD",
+    "€": "EUR", "euros": "EUR",
 }
 _SCOPES = (
     (r"(?:on|for|in|across) (?:all|every|each)(?: of)?(?: my)? accounts?", "all"),

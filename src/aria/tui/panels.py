@@ -106,6 +106,13 @@ def account_panel(account: dict | None) -> Text:
     _row(text, "Risk", f"{risk * 100:g}% per trade")
     _row(text, "Max risk", f"{size * risk:,.2f} {currency}")
     _row(text, "Margin cap", f"{account['max_margin_fraction'] * 100:g}%")
+    try:
+        used = journals.live_margin(account["account_key"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        used = 0  # the positions panel says a journal can't be read
+    if used:
+        over = used > size * account["max_margin_fraction"]
+        _row(text, "In use", f"{used:,.2f} {currency}", f"bold {RED}" if over else "")
     old = age >= prompts.ACCOUNT_REMINDER_AGE
     _row(text, "Updated", _days_ago(age.days), YELLOW if old else "")
     for record in rates.list_rates(currency):
@@ -150,27 +157,37 @@ def performance_panel(data: analysis.JournalData, account: dict | None) -> Text:
 
 
 def plans_panel(account: dict | None) -> Text:
-    text = _heading("OPEN PLANS")
+    """Live positions first, then the plans not yet opened."""
+    live = _waiting_list("LIVE POSITIONS", account, journals.live_journals, "None open.")
+    if "None open." not in live.plain and account is not None:
+        live.append("\nIn chat: back to plan <trade ID>", style=DIM)
+    plans = _waiting_list("OPEN PLANS", account, journals.planned_journals, "None waiting.")
+    if account is not None and plans.plain.count("\n"):
+        if "None waiting." not in plans.plain:
+            plans.append("\nIn chat: go live <trade ID>", style=DIM)
+            plans.append("\n         delete journal <trade ID>", style=DIM)
+    return Text("\n\n").join([live, plans])
+
+
+def _waiting_list(title: str, account: dict | None, find, empty: str) -> Text:
+    text = _heading(title)
     if account is None:
-        text.append("\nNone waiting.", style=DIM)
+        text.append(f"\n{empty}", style=DIM)
         return text
     try:
-        planned = journals.planned_journals(account["account_key"])
         lines = [
             (plan["trade_id"], f"{plan['instrument']['symbol']} {plan['plan']['direction']}")
-            for plan in planned
+            for plan in find(account["account_key"])
         ]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         text.append("\nA journal could not be read.", style=YELLOW)
         return text
     if not lines:
-        text.append("\nNone waiting.", style=DIM)
+        text.append(f"\n{empty}", style=DIM)
     for trade_id, description in lines[-8:]:
         _row(text, trade_id, f" {description}")
     if len(lines) > 8:
         text.append(f"\nand {len(lines) - 8} older", style=DIM)
-    if lines:
-        text.append("\nIn chat: delete journal <trade ID>", style=DIM)
     return text
 
 

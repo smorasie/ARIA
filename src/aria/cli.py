@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 
 from aria import account_repository as accounts
 from aria import account_admin, account_scope, account_setup
-from aria import analysis
+from aria import agents, analysis
 from aria import assistant
 from aria import exchange_rates as rates
+from aria import forex
 from aria import instrument_repository as instruments
 from aria import journal as journals
 from aria import dashboard, insight_questions, insight_report, journal_scan, periods, prompts
@@ -250,6 +251,8 @@ def _rate(args) -> int:
 
 
 def _instrument_add(args) -> int:
+    if pair := forex.as_pair(args.symbol):
+        raise ValueError(f"{pair} is a currency pair, so there is nothing to save. Just plan it.")
     margin_currency = args.margin_currency
     if margin_currency is None:
         margin_currency = _home_currency(args)
@@ -284,23 +287,41 @@ def _instrument_list(_args) -> int:
 
 def _plan(args) -> int:
     account = prompts.remind_if_account_is_old(_required(args))
-    instrument = instruments.get_instrument(args.symbol)
-    if instrument["instrument_type"] != "futures":
-        raise ValueError("Only futures can be planned from the terminal for now.")
+    pair = forex.as_pair(args.symbol)
+    instrument = None if pair else instruments.get_instrument(args.symbol)
+    if instrument and instrument["instrument_type"] != "futures":
+        raise ValueError("Only futures and currency pairs can be planned.")
+    if args.spread and not pair:
+        raise ValueError("--spread is for currency pairs.")
 
     entry = args.entry if args.entry is not None else prompts.ask_number("Entry")
     stop = args.stop if args.stop is not None else prompts.ask_number("Stop")
     target = args.target if args.target is not None else prompts.ask_number("Target")
-    rate = prompts.resolve_rate(
-        instrument["quote_currency"], account["account_currency"], args.rate
-    )
+    if pair:
+        data, summary = forex.plan(
+            account, pair, entry, stop, target, rate=args.rate, spread_pips=args.spread or 0
+        )
+    else:
+        rate = prompts.resolve_rate(
+            instrument["quote_currency"], account["account_currency"], args.rate
+        )
 
-    data, summary = position_calculator(
-        account,
-        instrument,
-        {"entry": entry, "stop": stop, "target": target, "quote_to_account_rate": rate},
-    )
+        margin_rate = prompts.resolve_margin_rate(instrument, account["account_currency"])
+
+        data, summary = position_calculator(
+            account,
+            instrument,
+            {
+                "entry": entry,
+                "stop": stop,
+                "target": target,
+                "quote_to_account_rate": rate,
+                "margin_to_account_rate": margin_rate,
+            },
+        )
     print(f"\n### {accounts.display_name(account)}\n{summary}\n")
+    if warning := journals.margin_warning(account, data["planned_margin"]):
+        print(warning)
 
     if args.no_journal:
         if data["contracts"] >= 1:
@@ -351,12 +372,29 @@ def _plan(args) -> int:
     return 0
 
 
-def _choose_open_trade(args) -> str:
+def _live(args) -> int:
+    key = accounts.find_account(args.account)["account_key"] if args.account else None
+    trade_id = prompts.move_to_live(args.trade_id, key, args.opened)
+    print(f"Trade {trade_id} is now live." if trade_id else "Nothing was changed.")
+    return 0
+
+
+def _back_to_plan(args) -> int:
+    key = accounts.find_account(args.account)["account_key"] if args.account else None
+    trade_id = prompts.move_back_to_plan(args.trade_id, key)
+    print(f"Trade {trade_id} is a plan again." if trade_id else "Nothing was changed.")
+    return 0
+
+
+def _choose_open_trade(args, *, include_live: bool = False) -> str:
     chosen = accounts.find_account(args.account) if args.account else None
     hidden = {account["account_key"] for account in accounts.archived_accounts()}
     planned = [
         plan
-        for plan in journals.planned_journals(chosen["account_key"] if chosen else None)
+        for plan in [
+            *(journals.live_journals(chosen["account_key"] if chosen else None) if include_live else []),
+            *journals.planned_journals(chosen["account_key"] if chosen else None),
+        ]
         if journals.account_id_of(plan) not in hidden
     ]
     if not planned:
@@ -375,30 +413,47 @@ def _choose_open_trade(args) -> str:
 
 
 def _close(args) -> int:
-    trade_id = args.trade_id or _choose_open_trade(args)
+    trade_id = args.trade_id or _choose_open_trade(args, include_live=True)
     journal = journals.load_journal(trade_id)
     account = _account_of(args, journal)
     plan = journal["plan"]
     currency = journal["instrument"]["account_currency"]
     print(
         f"Closing {trade_id} in {accounts.display_name(account)}: {journal['instrument']['symbol']} {plan['direction']}, "
-        f"planned {plan['risk']['planned_position_size']} contract(s)"
+        f"planned {forex.size_text(journal, plan['risk']['planned_position_size'])}"
     )
 
     date = journal["metadata"]["date"]
-    actual_entry = args.entry if args.entry is not None else prompts.ask_number("Opening price")
+    # A live position already has its opening price, size and time.
+    live = journal["execution"]["status"] == journals.STATUS_LIVE
+    recorded = journal["execution"].get("actual_entry") if live else None
+    if args.entry is not None:
+        actual_entry = args.entry
+    else:
+        actual_entry = recorded if recorded is not None else prompts.ask_number("Opening price")
     exit_price = args.exit if args.exit is not None else prompts.ask_number("Closing price")
-    quantity = args.quantity if args.quantity is not None else prompts.ask_quantity()
+    if args.quantity is not None:
+        quantity = args.quantity
+    else:
+        if live:
+            quantity = journal["execution"]["quantity"]
+        elif forex.is_forex(journal):
+            quantity = prompts.ask_with_default("Units or lots", forex.parse_size)
+        else:
+            quantity = prompts.ask_quantity()
     # Check everything before asking for notes, so a typo never loses them.
     opened_at = (
-        journals.parse_utc_time(args.opened, date)
+        journals.parse_trade_time(args.opened, date)
         if args.opened
+        else journals.trade_times(journal)[0]
+        if live
         else prompts.ask_time("Opening time UTC (HH:MM)", date)
     )
+    day = f"{opened_at:%Y-%m-%d}"
     closed_at = (
-        journals.parse_utc_time(args.closed, date)
+        journals.parse_trade_time(args.closed, day)
         if args.closed
-        else prompts.ask_time("Closing time UTC (HH:MM)", date, not_before=opened_at)
+        else prompts.ask_time("Closing time UTC (HH:MM)", day, not_before=opened_at)
     )
     pnl = args.pnl
     if pnl is None:
@@ -406,11 +461,9 @@ def _close(args) -> int:
     rate = None
     if pnl is None:
         # P&L is reported in home currency, so it needs a current rate.
-        rate = prompts.resolve_rate(
-            journal["instrument"]["quote_currency"], currency, args.rate
-        )
+        rate = forex.close_rate(journal, exit_price, args.rate)
     notes = prompts.ask_bullets("Final thoughts")
-    followed_plan = prompts.ask_yes_no("Did you follow the plan?")
+    review = prompts.ask_review()
     rule_answers = rule_book.ask_at_close(account, journal)
     if not _confirm_live("Save this closed trade to", account):
         return 0
@@ -423,7 +476,7 @@ def _close(args) -> int:
         opened_at=opened_at,
         closed_at=closed_at,
         trader_notes=notes,
-        followed_plan=followed_plan,
+        **review,
         quote_to_account_rate=rate,
         realised_pnl=pnl,
         rule_answers=rule_answers,
@@ -437,6 +490,7 @@ def _close(args) -> int:
     print(f"Journal updated: {journals.journal_path(trade_id)}")
     rule_book.show_after_close(account, closed_journal)
     prompts.offer_balance_update(account["account_key"], closed_journal)
+    agents.offer_after_close(closed_journal)
     return 0
 
 
@@ -588,6 +642,48 @@ def _stats(args) -> int:
     return 0
 
 
+def _agents(args) -> int:
+    found = agents.installed()
+    connected = agents.connected()
+    if args.action == "connect":
+        pending = [key for key in found if key not in connected]
+        if not pending:
+            print("Nothing to connect." if found else "Neither Claude Code nor Codex is installed.")
+            return 0
+        agents.connect_in_terminal(pending)
+        return 0
+    if args.action == "forget":
+        key = agents.forget(args.name)
+        print(f"{agents.title(key)} will start a new conversation at its next review.")
+        return 0
+    if args.action == "disconnect":
+        key = agents.disconnect(args.name)
+        print(f"{agents.title(key)} is disconnected. Nothing more will be sent to it.")
+        return 0
+    if not found:
+        print("Neither Claude Code nor Codex is installed on this computer.")
+    for key in found:
+        state = f"connected as {connected[key]}" if key in connected else "not connected"
+        print(f"{agents.title(key)}: {state}")
+    if found and len(connected) < len(found):
+        print("Run: aria agents connect")
+    return 0
+
+
+def _ask(args) -> int:
+    print(agents.ask(agents.find(args.name), " ".join(args.question)))
+    return 0
+
+
+def _review(args) -> int:
+    account = _selected(args)
+    if account is None:
+        raise accounts.AccountNotFoundError("No account exists.")
+    journal = agents.journal_to_review(args.trade_id, account["account_key"])
+    agents.run_review(agents.find(args.agent), journal)
+    return 0
+
+
 def _in_terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
@@ -628,6 +724,28 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--account", help="the account for a plain chat, such as live-us")
     chat.add_argument("--plain", action="store_true", help="simple text chat, without the app")
     chat.set_defaults(handler=_chat)
+
+    agent_parser = commands.add_parser(
+        "agents", help="connect Claude Code or Codex to review your closed journals"
+    )
+    agent_parser.set_defaults(handler=_agents, action=None)  # no action lists them
+    agent_commands = agent_parser.add_subparsers(dest="action")
+    agent_commands.add_parser("connect", help="connect the ones found on this computer")
+    leaving = agent_commands.add_parser("disconnect", help="stop sending journals to one")
+    leaving.add_argument("name")
+    forgetting = agent_commands.add_parser(
+        "forget", help="make one start a new conversation, forgetting earlier reviews"
+    )
+    forgetting.add_argument("name")
+    asking = commands.add_parser("ask", help="ask a connected agent a question")
+    asking.add_argument("name", help="the name you gave it")
+    asking.add_argument("question", nargs="+")
+    asking.set_defaults(handler=_ask)
+    reviewing = commands.add_parser("review", help="send a closed journal to a connected agent")
+    reviewing.add_argument("trade_id", nargs="?", help="defaults to the latest closed trade")
+    reviewing.add_argument("--agent", help="the name you gave it, if more than one is connected")
+    reviewing.add_argument("--account", help="the account, such as live-us")
+    reviewing.set_defaults(handler=_review)
 
     account = commands.add_parser("account", help="list, add, assign, archive or reset accounts")
     account_commands = account.add_subparsers(dest="action", required=True)
@@ -764,6 +882,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=_argument_number,
         help="home currency per 1 unit of the contract's currency",
     )
+    plan.add_argument("--spread", type=_argument_number, help="forex spread in pips")
     plan.add_argument("--strategy")
     plan.add_argument("--session")
     plan.add_argument("--notes", action="store_true", help="also ask for analysis notes")
@@ -771,6 +890,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-journal", action="store_true", help="calculate only, for a what-if"
     )
     plan.set_defaults(handler=_plan)
+
+    live = commands.add_parser("live", parents=[scoped], help="mark a plan as an open position")
+    live.add_argument("trade_id", nargs="?")
+    live.add_argument("--opened", help="HH:MM or YYYY-MM-DD HH:MM, UTC; default now")
+    live.set_defaults(handler=_live)
+
+    back = commands.add_parser(
+        "back-to-plan", parents=[scoped], help="undo going live by mistake"
+    )
+    back.add_argument("trade_id", nargs="?")
+    back.set_defaults(handler=_back_to_plan)
 
     close = commands.add_parser("close", parents=[scoped], help="record the result of a trade")
     close.add_argument("trade_id", nargs="?")

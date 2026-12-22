@@ -59,7 +59,7 @@ def ask_quantity() -> int:
 def ask_time(label: str, trade_date: str, not_before: datetime | None = None) -> datetime:
     while True:
         try:
-            value = journals.parse_utc_time(console.ask(f"{label}: "), trade_date)
+            value = journals.parse_trade_time(console.ask(f"{label}: "), trade_date)
         except ValueError as error:
             console.show(error)
             continue
@@ -72,6 +72,16 @@ def ask_time(label: str, trade_date: str, not_before: datetime | None = None) ->
 def ask_bullets(label: str) -> list[str]:
     """Collect one bullet per line until an empty line."""
     return [line.removeprefix("- ").strip() for line in console.ask_lines(label)]
+
+
+def ask_review() -> dict:
+    """Ask the review questions for a closed trade. Every one can be skipped."""
+    return {
+        "followed_plan": ask_yes_no("Did you follow the plan?"),
+        "mistakes": ask_bullets("Any mistakes? Skip if none"),
+        "emotional_state": ask_bullets("How were you feeling? Skip if you'd rather not say"),
+        "lesson": ask_bullets("What is the lesson from this trade?"),
+    }
 
 
 def ask_yes_no(label: str) -> bool | None:
@@ -185,6 +195,159 @@ def _refuse_archived(journal: dict) -> None:
             )
 
 
+def _whole_number(text: str) -> int:
+    value = number(text)
+    if not isinstance(value, int) or value < 1:
+        raise ValueError("Enter a whole number of contracts, at least 1.")
+    return value
+
+
+def _price(text: str) -> int | float:
+    value = number(text)
+    if value <= 0:
+        raise ValueError("A price must be greater than zero.")
+    return value
+
+
+def move_to_live(
+    trade_id: str | None, account_id: str | None = None, opened: str | None = None
+) -> str | None:
+    """Turn a plan into a live position after a yes. Return its ID, or ``None``."""
+    from aria import forex  # it imports this module
+
+    if trade_id is None:
+        hidden = {account["account_key"] for account in accounts.archived_accounts()}
+        planned = [
+            plan
+            for plan in journals.planned_journals(account_id)
+            if journals.account_id_of(plan) not in hidden
+        ]
+        if not planned:
+            raise journals.JournalNotFoundError("There are no open plans to make live.")
+        if len(planned) == 1:
+            trade_id = planned[0]["trade_id"]
+        else:
+            console.show("Open plans")
+            for plan in planned:
+                console.show(
+                    f"  {plan['trade_id']}  {plan['instrument']['symbol']}  "
+                    f"{plan['plan']['direction']}"
+                )
+            trade_id = ask_optional("Trade ID to make live")
+            if trade_id is None:
+                return None
+    journal = journals.load_journal(trade_id)
+    if account_id is not None:
+        journals.require_account(journal, account_id)
+    _refuse_archived(journal)
+    owner = journals.account_id_of(journal)
+    if not owner:
+        journals.require_account(journal, "")
+    account = accounts.validate_account(owner)
+    if journal["execution"]["status"] == journals.STATUS_PLANNED:
+        journals.require_no_opposite(journal)  # say so before asking anything
+    if journal["execution"]["status"] != journals.STATUS_PLANNED:
+        raise journals.JournalStateError(
+            f"Trade {trade_id} is '{journal['execution']['status']}', so it cannot go live."
+        )
+    # Don't ask anything if not even one contract can be afforded.
+    if shortfall := journals.margin_shortfall(account, journals.margin_of(journal, 1) or 0):
+        raise journals.JournalStateError(shortfall)
+    plan = journal["plan"]
+    planned = plan["risk"]["planned_position_size"]
+    price = plan["entry"]["planned_price"]
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    console.show(
+        f"\nOpening {trade_id}: {journal['instrument']['symbol']} {plan['direction']}. "
+        "Confirm what you actually did; Enter keeps the value in brackets."
+    )
+    # What was planned is only a suggestion: the platform may show something else.
+    if forex.is_forex(journal):
+        quantity = ask_with_default("Units or lots opened", forex.parse_size, f"{planned}")
+    else:
+        quantity = ask_with_default("Contracts opened", _whole_number, f"{planned}")
+    actual_entry = ask_with_default("Opening price", _price, f"{price:g}" if price else None)
+    opened_at = ask_with_default(
+        "Opening time UTC (HH:MM)",
+        lambda text: journals.parse_trade_time(text, today),
+        opened or datetime.now(timezone.utc).strftime("%H:%M"),
+    )
+    margin = journals.margin_of(journal, quantity) or 0
+    console.show(
+        f"\nTrade {trade_id}: {journal['instrument']['symbol']} {plan['direction']}, "
+        f"{forex.size_text(journal, quantity)} at {actual_entry:g}, opened {opened_at:%H:%M} UTC, "
+        f"margin {margin:,.2f} {account['account_currency']}"
+    )
+    if quantity > planned:
+        console.show(f"Note: that is more than the {forex.size_text(journal, planned)} planned.")
+    question = f"Make this a live position in {accounts.display_name(account)}?"
+    if shortfall := journals.margin_shortfall(account, margin):
+        raise journals.JournalStateError(shortfall)
+    warning = journals.margin_warning(account, margin)
+    if warning:
+        console.show(warning)
+        # Over the cap, pressing Enter always means no.
+        agreed = confirm(f"Over your margin cap. {question}", default=False)
+    else:
+        agreed = confirm_for_account(question, account)
+    if not agreed:
+        return None
+    journals.go_live(
+        trade_id, opened_at=opened_at, quantity=quantity, actual_entry=actual_entry
+    )
+    return trade_id
+
+
+def move_back_to_plan(trade_id: str | None, account_id: str | None = None) -> str | None:
+    """Turn a live position back into a plan after a yes. Return its ID, or ``None``."""
+    from aria import forex  # it imports this module
+
+    if trade_id is None:
+        hidden = {account["account_key"] for account in accounts.archived_accounts()}
+        live = [
+            journal
+            for journal in journals.live_journals(account_id)
+            if journals.account_id_of(journal) not in hidden
+        ]
+        if not live:
+            raise journals.JournalNotFoundError("There are no live positions to move back.")
+        if len(live) == 1:
+            trade_id = live[0]["trade_id"]
+        else:
+            console.show("Live positions")
+            for journal in live:
+                console.show(
+                    f"  {journal['trade_id']}  {journal['instrument']['symbol']}  "
+                    f"{journal['plan']['direction']}"
+                )
+            trade_id = ask_optional("Trade ID to move back to plan")
+            if trade_id is None:
+                return None
+    journal = journals.load_journal(trade_id)
+    if account_id is not None:
+        journals.require_account(journal, account_id)
+    _refuse_archived(journal)
+    owner = journals.account_id_of(journal)
+    if not owner:
+        journals.require_account(journal, "")
+    account = accounts.validate_account(owner)
+    if journal["execution"]["status"] != journals.STATUS_LIVE:
+        raise journals.JournalStateError(
+            f"Trade {trade_id} is '{journal['execution']['status']}', not a live position."
+        )
+    console.show(
+        f"\nTrade {trade_id}: {journal['instrument']['symbol']} {journal['plan']['direction']}, "
+        f"{forex.size_text(journal, journal['execution'].get('quantity'))}. Its opening details will be "
+        "cleared. This changes only ARIA's record, not anything at your broker."
+    )
+    if not confirm_for_account(
+        f"Move it back to plans in {accounts.display_name(account)}?", account
+    ):
+        return None
+    journals.back_to_plan(trade_id)
+    return trade_id
+
+
 def confirm_journal_deletion(
     trade_id: str | None, account_id: str | None = None
 ) -> str | None:
@@ -269,6 +432,18 @@ def resolve_rate(currency: str, home_currency: str, override=None) -> int | floa
             console.show(error)
             continue
         return value
+
+
+def resolve_margin_rate(instrument: dict, home_currency: str) -> int | float | None:
+    """Return the rate needed to convert a saved margin, or ``None`` if none is.
+
+    No extra rate is needed when the margin is in the home currency, or in the
+    contract's currency, whose rate is asked for anyway.
+    """
+    currency = instrument.get("initial_margin_currency")
+    if not currency or currency in (home_currency, instrument["quote_currency"]):
+        return None
+    return resolve_rate(currency, home_currency)
 
 
 ACCOUNT_REMINDER_AGE = timedelta(days=7)

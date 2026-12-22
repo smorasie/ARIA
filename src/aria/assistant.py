@@ -11,8 +11,10 @@ from time import monotonic
 from typing import Literal
 
 from aria import account_repository as accounts
-from aria import account_scope, console, dashboard, insight_questions, insight_report, periods
+from aria import account_scope, agents, closing, console, dashboard, insight_questions, insight_report, periods
+from aria import instrument_text
 from aria import journal as journals
+from aria import positions
 from aria import prompts, rule_book, rule_text
 from aria.tools import TOOL_SCHEMAS, ToolRunner
 
@@ -34,13 +36,15 @@ user to open or close a position. The decision is always theirs.
 - You never do trading calculations yourself. Use the tools. Python does the maths.
 - Use a tool when the user wants to size a position, set up their account, save an \
 instrument, record a closed trade, or look at a journal.
-- Never guess a price, time, amount or size. If something is missing, ask for it in \
-plain English.
+- Never guess a price, time, amount or size. If something is missing, ask only for \
+what is missing, in plain English. Ignore extra details a tool doesn't take; never \
+ask the user to send a message again without them.
 - Never ask for exchange rates. The tools ask the user directly when one is needed.
 - When a tool result says shown_to_user, the user has already seen the figures. Do not \
 repeat or recalculate them; add a brief comment at most.
 - If a tool returns an error, explain it simply or ask for what is needed.
 - Never work out statistics yourself. Use show_performance.
+- Never state live positions or open plans from memory. Use get_status.
 - For past or closed trades, use list_trades, then get_journal for one trade's \
 details. get_status only lists plans that are still waiting to be closed.
 - If a journal field is empty or null, say it was not recorded. Never fill the gap.
@@ -57,6 +61,8 @@ use the tool straight away. Never ask for something the user has already told yo
 {{"name": "tool_name", "arguments": {{...}}}}
 - "shorting" or "long" describes the direction; the tool works it out from the prices.
 - Never ask for the contract multiplier or tick size when planning a trade.
+- A currency pair such as EURUSD needs nothing saved: call plan_trade with it. Never \
+ask for its multiplier, tick size or margin.
 - Python shows the user the details and asks them to confirm before anything is saved. \
 So never read details back, never ask "is this correct?", and never say something is \
 saved or recorded unless a tool result says so.
@@ -313,6 +319,36 @@ NOT_CHANGED_NOTE = (
     "(Please note: nothing was changed just now. I can't reset, remove or erase anything "
     "by saying so.)"
 )
+_GO_LIVE_COMMAND = re.compile(
+    rf"(?:please )?(?:go live|(?:move|make|set|put)(?: (?:the|my|this))?(?: plan| trade)?"
+    rf"(?: (?P<first>{journals.TRADE_ID}))?(?: to)? live)"
+    rf"(?: (?:on |with )?(?:plan |trade )?(?P<second>{journals.TRADE_ID}))?"
+    rf"(?: at (?P<time>\d{{1,2}}:\d{{2}}))?[.!]?",
+    re.IGNORECASE,
+)
+_BACK_TO_PLAN_COMMAND = re.compile(
+    rf"(?:please )?(?:(?:move|put|set|send)(?: (?:the|my|this))?(?: position| trade)?"
+    rf"(?: (?P<first>{journals.TRADE_ID}))? )?back to (?:a )?plans?"
+    rf"(?: (?P<second>{journals.TRADE_ID}))?[.!]?",
+    re.IGNORECASE,
+)
+# A request to close, with no prices in it. "Closed at 6860 at 09:30" is read elsewhere.
+_CLOSE_COMMAND = re.compile(
+    rf"(?:(?:can|could) (?:we|you|i) |i(?: want| would like|'d like) to |let'?s )?(?:please )?"
+    rf"close(?: out)?(?: (?:the|my|this|a|that))?(?: (?:live|open))?"
+    rf"(?: (?:position|trade|pos))?(?: (?P<id>{journals.TRADE_ID}))?"
+    rf"(?: (?:(?:on|in) )?(?P<symbol>(?-i:[A-Z][A-Z0-9]{{1,7}})))?(?: (?:position|trade))?"
+    rf"(?: now)?(?: please)?[?.!]*",
+    re.IGNORECASE,
+)
+# "review my last trade", "ask Claude to review 261201-0930". Only these exact shapes run a review.
+_REVIEW_COMMAND = re.compile(
+    rf"(?:please )?(?:(?:ask|have|get) (?P<agent1>[\w-]+) to )?review"
+    rf"(?: (?:the|my|this|that|last|latest|most recent))*"
+    rf"(?: (?P<what>trade|journal))?(?: (?P<id>{journals.TRADE_ID}))?"
+    rf"(?: (?:with|by|using) (?P<agent2>[\w-]+))?[?.!]*",
+    re.IGNORECASE,
+)
 _SLASH_COMMAND = re.compile(r"/[a-z]+(?:\s.*)?", re.IGNORECASE)
 ACCOUNT_COMMANDS = ("/accounts", "/archive", "/restore", "/reset")
 ADMIN_REPLY = (
@@ -367,6 +403,10 @@ def _result_reply(result_text: str) -> str | None:
         result = json.loads(result_text)
     except ValueError:
         return None
+    if isinstance(result, dict) and result.get("ask_user"):
+        return result["ask_user"]
+    if isinstance(result, dict) and result.get("needs_instrument"):
+        return result["needs_instrument"]
     if not isinstance(result, dict) or not result.get("shown_to_user"):
         return None
     if result.get("report"):
@@ -638,6 +678,29 @@ class Conversation:
             return "OK, I've left your details as they were."
         return f"I couldn't save that: {result.get('error')}"
 
+    def _instrument_details(self, text: str) -> str | None:
+        """Take instrument details straight from the message, without the model."""
+        runner = self.runner
+        waiting = runner.pending_instrument or runner.pending_plan or {}
+        details = instrument_text.read(
+            text,
+            waiting.get("symbol"),
+            runner.missing_instrument_fields() if waiting else None,
+        )
+        if details is None:
+            return None
+        result = runner.add_instrument_details(details)
+        if result is None:
+            return self._reply(runner.instrument_request(details["symbol"]))
+        if reply := _result_reply(result):
+            return self._reply(reply)
+        outcome = json.loads(result)
+        if outcome.get("error"):
+            return self._reply(f"I couldn't do that: {outcome['error']}")
+        if outcome.get("declined"):
+            return self._reply("OK, I've left that as it was.")
+        return self._reply(f"{details['symbol']} is saved.")
+
     def _record_closed_trade(self, text: str) -> str | None:
         """Extract closing details with forced JSON; notes come straight from the user."""
         message = self._request(
@@ -795,6 +858,60 @@ class Conversation:
                 reply = str(error)
             self.messages.append({"role": "assistant", "content": reply})
             return reply
+        if match := _GO_LIVE_COMMAND.fullmatch(text.strip()):
+            try:
+                if key is None:
+                    raise accounts.AccountNotFoundError("Set up an account first.")
+                trade_id = prompts.move_to_live(
+                    match["first"] or match["second"], key, match["time"]
+                )
+                reply = f"Trade {trade_id} is now live." if trade_id else "Nothing was changed."
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if (match := _REVIEW_COMMAND.fullmatch(text.strip())) and (
+            match["what"] or match["id"] or match["agent1"]
+        ):
+            try:
+                if key is None:
+                    raise accounts.AccountNotFoundError("Set up an account first.")
+                agent = agents.find(match["agent1"] or match["agent2"])
+                journal = agents.journal_to_review(match["id"], key)
+                agents.run_review(agent, journal)
+                reply = "That's the review."
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if spoken := agents.addressed(text):
+            agent, question = spoken
+            console.show(f"Asking {agents.connected()[agent]}...")
+            try:
+                reply = f"{agents.connected()[agent]}: {agents.ask(agent, question)}"
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if match := _CLOSE_COMMAND.fullmatch(text.strip()):
+            try:
+                if key is None:
+                    raise accounts.AccountNotFoundError("Set up an account first.")
+                trade_id = closing.close_position(match["id"], key, match["symbol"])
+                reply = "That's in your journal now." if trade_id else "Nothing was changed."
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if match := _BACK_TO_PLAN_COMMAND.fullmatch(text.strip()):
+            try:
+                if key is None:
+                    raise accounts.AccountNotFoundError("Set up an account first.")
+                trade_id = prompts.move_back_to_plan(match["first"] or match["second"], key)
+                reply = (
+                    f"Trade {trade_id} is a plan again." if trade_id else "Nothing was changed."
+                )
+            except (ValueError, LookupError, RuntimeError, OSError) as error:
+                reply = str(error)
+            return self._reply(reply)
+        if key and (reply := positions.answer(text, key)):
+            return self._reply(reply)
         if is_decision_question(text):
             self.messages.append({"role": "assistant", "content": DECISION_REPLY})
             return DECISION_REPLY
@@ -804,6 +921,12 @@ class Conversation:
             return reply
         if key and is_not_taken_statement(text) and journals.planned_journals(key):
             return self._answer_from_tool("mark_not_taken", self._not_taken_arguments(text))
+        if key and (result := self.runner.resume_with_symbol(text)):
+            if reply := _result_reply(result):
+                return self._reply(reply)
+            return self._reply(f"I couldn't do that: {json.loads(result).get('error')}")
+        if key and (reply := self._instrument_details(text)):
+            return reply
         if is_report_request(text):
             return self._answer_from_tool("show_performance", {"period": text})
         if looks_like_closed_trade(text):
@@ -818,6 +941,9 @@ class Conversation:
                 reply = (message.get("content") or "").strip()
                 if _UNKNOWN_CALL.fullmatch(reply):
                     reply = UNKNOWN_ACTION  # a tool the model made up, shown as raw JSON
+                # The model once reported a position it had invented.
+                if key and positions.CLAIM.search(reply):
+                    reply = positions.listing(key)
                 self.messages.append({"role": "assistant", "content": reply})
                 # A model can claim a change it never made, so check before showing it.
                 if not saved_this_turn:

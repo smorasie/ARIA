@@ -3,9 +3,11 @@
 If that minute's ID is taken, the next plan gets YYMMDD-HHMM.2, then .3 and so on, so
 an ID means one trade across every account. ``metadata.account_id`` names the account.
 
-A journal is created as ``planned`` when a position is sized. It becomes ``closed``
-when the trade's results are recorded, or ``not_taken`` if the user decides against
-the trade. All times are UTC.
+A journal is created as ``planned`` when a position is sized. It becomes ``live`` once
+the user says the position is open, ``closed`` when the trade's results are recorded
+(from either of those), or ``not_taken`` if the user decides against a plan. ``live``
+here is a state of one trade, not a live account: paper accounts have them too. One
+account can't hold a long and a short live on the same instrument. All times are UTC.
 """
 
 import fcntl
@@ -17,12 +19,16 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from aria import account_repository as accounts
 from aria.account_repository import slug as account_slug
 from aria.paths import DATA_DIR
 
 JOURNAL_DIR = DATA_DIR
 
 STATUS_PLANNED = "planned"
+STATUS_LIVE = "live"
+# Trades that still await a result.
+UNCLOSED = (STATUS_PLANNED, STATUS_LIVE)
 STATUS_CLOSED = "closed"
 STATUS_NOT_TAKEN = "not_taken"
 
@@ -123,7 +129,7 @@ def build_planned_journal(
         "instrument": {
             "symbol": data["instrument"],
             "name": data["instrument_name"],
-            "base_currency": None,
+            "base_currency": data.get("base_currency"),
             "quote_currency": data["quote_currency"],
             "account_currency": data["account_currency"],
         },
@@ -157,7 +163,7 @@ def build_planned_journal(
                 "risk_percent": round(data["risk_percent"], 6),
                 "max_risk_account_currency": data["max_risk"],
                 "stop_distance": data["stop_distance_points"],
-                "stop_distance_pips": None,
+                "stop_distance_pips": data.get("stop_pips"),
                 "planned_position_size": contracts,
                 "planned_risk_quote_currency": round(
                     contracts * data["risk_per_contract_quote"], 2
@@ -168,7 +174,7 @@ def build_planned_journal(
             },
             "reward": {
                 "target_distance": data["reward_distance_points"],
-                "target_distance_pips": None,
+                "target_distance_pips": data.get("target_pips"),
                 "reward_per_unit_quote_currency": data[
                     "potential_reward_per_contract_quote"
                 ],
@@ -378,21 +384,93 @@ def journal_paths() -> list[Path]:
 
 
 def planned_journals(account_id: str | None = None) -> list[dict]:
-    """Return journals waiting to be closed, oldest first; for one account if given.
+    """Return plans not yet opened, oldest first; for one account if given.
 
     A file that can't be read is skipped here: the loading screen and reports name it.
     """
+    return _with_status(STATUS_PLANNED, account_id)
+
+
+def closed_journals(account_id: str | None = None) -> list[dict]:
+    """Return closed trades, oldest first; for one account if given."""
+    return _with_status(STATUS_CLOSED, account_id)
+
+
+def live_journals(account_id: str | None = None) -> list[dict]:
+    """Return open positions, oldest first; for one account if given."""
+    return _with_status(STATUS_LIVE, account_id)
+
+
+def _with_status(status: str, account_id: str | None) -> list[dict]:
     journals = []
     for path in journal_paths():
         try:
             journal = read_journal(path)
         except (OSError, ValueError):
             continue  # Unreadable, or another chat or CLI process deleted the plan.
-        if journal["execution"].get("status") != STATUS_PLANNED:
+        if journal["execution"].get("status") != status:
             continue
         if account_id is None or account_id_of(journal) == account_id:
             journals.append(journal)
     return journals
+
+
+def margin_of(journal: dict, quantity: int | None = None) -> float | None:
+    """Return the margin a trade needs, in its account's currency.
+
+    ``quantity`` defaults to the contracts actually opened, else the planned size.
+    """
+    calculation = journal.get("calculation")
+    currency = str(journal["instrument"].get("account_currency") or "").lower()
+    if not isinstance(calculation, dict):
+        return None
+    each = calculation.get(f"initial_margin_per_contract_{currency}")
+    size = quantity or journal["execution"].get("quantity")
+    if isinstance(each, int | float) and isinstance(size, int | float):
+        return round(each * size, 2)
+    value = calculation.get(f"planned_margin_{currency}")
+    return value if isinstance(value, int | float) else None
+
+
+def live_margin(account_id: str) -> float:
+    """Return the margin held by an account's live positions."""
+    return sum(margin_of(journal) or 0 for journal in live_journals(account_id))
+
+
+def margin_shortfall(account: dict, adding: float) -> str | None:
+    """Say why a position needing ``adding`` margin can't be opened, or ``None``.
+
+    The balance not already held as margin has to cover it. Unlike the margin cap,
+    this can't be overridden: only the user can correct a wrong balance.
+    """
+    used = live_margin(account["account_key"])
+    balance, currency = account["account_size"], account["account_currency"]
+    free = balance - used
+    if adding <= free + 0.005:
+        return None
+    return (
+        f"BLOCKED: not enough balance. This needs {adding:,.2f} {currency} of margin, but "
+        f"only {max(free, 0):,.2f} is free ({balance:,.2f} balance, {used:,.2f} held by live "
+        f"positions). It can't go live. If the balance is wrong, update it with F3 and Edit, "
+        "or aria setup --account NAME --account-size AMOUNT."
+    )
+
+
+def margin_warning(account: dict, adding: float) -> str | None:
+    """Warn if ``adding`` this margin to the live positions passes the account's cap."""
+    if shortfall := margin_shortfall(account, adding):
+        return shortfall
+    used = live_margin(account["account_key"])
+    cap = account["max_margin_fraction"]
+    limit = account["account_size"] * cap
+    if used + adding <= limit + 0.005:
+        return None
+    currency = account["account_currency"]
+    return (
+        f"WARNING: margin would be {used + adding:,.2f} {currency} ({used:,.2f} in live "
+        f"positions + {adding:,.2f} for this one), over your {cap * 100:g}% cap of "
+        f"{limit:,.2f} {currency}."
+    )
 
 
 def parse_utc_time(text: str, trade_date: str) -> datetime:
@@ -410,6 +488,25 @@ def parse_utc_time(text: str, trade_date: str) -> datetime:
     return parsed.replace(tzinfo=timezone.utc)
 
 
+def now() -> datetime:
+    """The current time in UTC. Tests replace it."""
+    return datetime.now(timezone.utc)
+
+
+def parse_trade_time(text: str, trade_date: str) -> datetime:
+    """Parse a time given for a trade. ``HH:MM`` alone is only clear for a trade from today."""
+    today = f"{now():%Y-%m-%d}"
+    moment = parse_utc_time(text, today)
+    if len(text.strip()) <= 5 and trade_date != today:
+        raise ValueError(
+            f"This trade is from {trade_date}, so include the date, "
+            f"such as {trade_date} {text.strip()}."
+        )
+    if moment > now():
+        raise ValueError(f"{moment:%Y-%m-%d %H:%M} UTC hasn't happened yet.")
+    return moment
+
+
 def _require_positive(name: str, value) -> None:
     if (
         isinstance(value, bool)
@@ -418,6 +515,69 @@ def _require_positive(name: str, value) -> None:
         or value <= 0
     ):
         raise ValueError(f"{name} must be a finite number greater than zero.")
+
+
+@write_lock()
+def go_live(
+    trade_id: str, *, opened_at: datetime, quantity: int | None = None, actual_entry=None
+) -> dict:
+    """Record that a plan is now an open position, and return the updated journal."""
+    path = journal_path(trade_id)
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    status = journal["execution"]["status"]
+    if status != STATUS_PLANNED:
+        raise JournalStateError(f"Trade {trade_id} is '{status}', so it cannot go live.")
+    require_no_opposite(journal)
+    if quantity is None:
+        quantity = journal["plan"]["risk"]["planned_position_size"]
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+        raise ValueError("quantity must be a whole number of at least one.")
+    if actual_entry is not None:
+        _require_positive("actual_entry", actual_entry)
+    if owner := account_id_of(journal):
+        account = accounts.validate_account(owner)
+        if shortfall := margin_shortfall(account, margin_of(journal, quantity) or 0):
+            raise JournalStateError(shortfall)
+    journal["execution"].update(
+        status=STATUS_LIVE,
+        opened_at=opened_at.strftime("%Y-%m-%dT%H:%MZ"),
+        quantity=quantity,
+        actual_entry=actual_entry,
+    )
+    _replace_file(path, journal)
+    return journal
+
+
+@write_lock()
+def back_to_plan(trade_id: str) -> dict:
+    """Undo going live: the trade is a plan again, with nothing recorded as opened."""
+    path = journal_path(trade_id)
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    status = journal["execution"]["status"]
+    if status != STATUS_LIVE:
+        raise JournalStateError(f"Trade {trade_id} is '{status}', not a live position.")
+    journal["execution"].update(
+        status=STATUS_PLANNED, opened_at=None, quantity=None, actual_entry=None
+    )
+    _replace_file(path, journal)
+    return journal
+
+
+def require_no_opposite(journal: dict) -> None:
+    """Refuse a position against one already live on this instrument and account."""
+    symbol = journal["instrument"]["symbol"]
+    direction = journal["plan"]["direction"]
+    for other in live_journals():
+        if (
+            account_id_of(other) == account_id_of(journal)
+            and other["instrument"]["symbol"] == symbol
+            and other["plan"].get("direction") != direction
+        ):
+            raise JournalStateError(
+                f"You already have a live {other['plan'].get('direction')} {symbol} position "
+                f"(trade {other['trade_id']}), so this {direction} can't go live. "
+                "Close that one first."
+            )
 
 
 @write_lock()
@@ -431,6 +591,9 @@ def close_journal(
     closed_at: datetime,
     trader_notes: list[str] | None = None,
     followed_plan: bool | None = None,
+    mistakes: list[str] | None = None,
+    emotional_state: list[str] | None = None,
+    lesson: list[str] | None = None,
     quote_to_account_rate=None,
     realised_pnl=None,
     rule_answers: list[dict] | None = None,
@@ -444,7 +607,7 @@ def close_journal(
     path = journal_path(trade_id)
     journal = json.loads(path.read_text(encoding="utf-8"))
     execution = journal["execution"]
-    if execution["status"] != STATUS_PLANNED:
+    if execution["status"] not in UNCLOSED:
         raise JournalStateError(
             f"Trade {trade_id} is '{execution['status']}', so it cannot be closed."
         )
@@ -512,6 +675,9 @@ def close_journal(
     )
     journal["review"]["followed_plan"] = followed_plan
     journal["review"]["trader_notes"] = list(trader_notes or [])
+    journal["review"]["mistakes"] = list(mistakes or [])
+    journal["review"]["emotional_state"] = list(emotional_state or [])
+    journal["review"]["lesson"] = list(lesson or [])
     if rule_answers:
         journal["review"]["rule_answers"] = list(rule_answers)
 

@@ -16,11 +16,12 @@ from textual.widgets.option_list import Option
 
 from aria import account_admin
 from aria import account_repository as accounts
-from aria import chats, dashboard, journal_scan, periods, prompts, rules
+from aria import agents, chats, dashboard, journal_scan, periods, prompts, rules
 from aria.assistant import ACCOUNT_COMMANDS, Activity, OllamaClient, selected_model
 from aria.tui import panels
 from aria.tui.dialogs import (
     AccountDialog,
+    AgentNameDialog,
     ChatNameDialog,
     ChoiceDialog,
     ConfirmResetDialog,
@@ -199,6 +200,7 @@ class AriaApp(App):
 
     async def _start(self) -> None:
         found = await self.push_screen_wait(LoadingScreen(self.loading_seconds))
+        await self._offer_agents()
         try:
             if not await self._set_up_accounts(found):
                 self.exit()
@@ -215,6 +217,36 @@ class AriaApp(App):
         self._accounts_changed()
         if self.active_id:
             self._main("#composer", Composer).focus()
+
+    async def _offer_agents(self) -> None:
+        """Offer to connect Claude Code or Codex, once each, if they are installed."""
+        for key in agents.to_offer():
+            program = agents.title(key)
+            answer = await self.push_screen_wait(ChoiceDialog(
+                f" Connect {program}? ",
+                f"{program} is installed on this computer. ARIA can send a closed trade's journal "
+                "to it for review and comments, only when you say yes each time. It gets a copy of "
+                "that one journal in an empty folder." + agents.CAUTION[key],
+                [("yes", f"Yes, connect {program}"), ("no", "No, and don't ask again")],
+                preselect="no",
+            ))
+            if answer != "yes":
+                if answer == "no":
+                    agents.decline(key)
+                continue  # Escape asks again next time
+            name = await self.push_screen_wait(AgentNameDialog(key))
+            if not name:
+                continue
+            self.notify(f"Checking that {name} can work in ARIA's review folder...")
+            try:
+                await asyncio.to_thread(agents.check_connection, key)
+                self.notify(f"{name} is connected.", markup=False)
+            except agents.AgentError as error:
+                await self.push_screen_wait(ChoiceDialog(
+                    f" {name} is saved, but the check failed ",
+                    f"{error}\n\nOnce that is sorted, ARIA will use it. Nothing was sent.",
+                    [("ok", "OK")], preselect="ok",
+                ))
 
     async def _set_up_accounts(self, found: journal_scan.Scan) -> bool:
         """Ask what is needed before chatting. ``False`` means the user chose to quit."""

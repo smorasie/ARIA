@@ -7,6 +7,7 @@ from textual import events
 from textual.strip import Strip
 from textual.widget import Widget
 
+from aria.tui import lens_mascot
 from aria.tui.braille_mascot import Palette, STATES, render_strips, render_text
 
 
@@ -22,6 +23,8 @@ class BrailleMascot(Widget):
         overflow: hidden;
     }
     """
+
+    FRAMES_PER_SECOND = (5, 15)  # idle, busy
 
     def __init__(self, width: int | None = None, height: int | None = None) -> None:
         super().__init__(id="braille-mascot")
@@ -79,7 +82,7 @@ class BrailleMascot(Widget):
             if self.app.animation_level == "none":
                 self._request_frame()
                 return
-            fps = 15 if self.state != "idle" else 5
+            fps = self.FRAMES_PER_SECOND[self.state != "idle"]
             self._timer = self.set_interval(1/fps, self._request_frame)
             self._request_frame()
 
@@ -107,5 +110,26 @@ class BrailleMascot(Widget):
         if self._lines is None or self._line_key != key:
             elapsed, pulse = self._frame_time()
             self._lines = render_strips(elapsed, self.state, width, height, palette, pulse=pulse)
+            self._line_key = key
+        return self._lines[y]
+
+
+class LensMascot(BrailleMascot):
+    """A black hole with lensed light, in half-blocks and three greys."""
+
+    FRAMES_PER_SECOND = (10, 20)
+
+    def render(self) -> Text:
+        return Text()
+
+    def render_line(self, y: int) -> Strip:
+        width, height = self.content_size
+        if width < 3 or height < 3 or y >= height:
+            return Strip.blank(width, self.visual_style.rich_style)
+        palette = Palette.from_theme(self.app.current_theme)
+        key = width, height, palette
+        if self._lines is None or self._line_key != key:
+            elapsed, _ = self._frame_time()
+            self._lines = lens_mascot.render_strips(elapsed, self.state, width, height, palette)
             self._line_key = key
         return self._lines[y]

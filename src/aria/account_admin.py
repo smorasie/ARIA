@@ -60,6 +60,8 @@ def archive_question(selected: list[dict]) -> str:
         f"{_count(sum(owned.values()), 'journal')} kept, out of totals. Its chats are closed "
         "and kept. Read-only until restored.",
     ]
+    if live := owned[journals.STATUS_LIVE]:
+        lines.append(f"{_count(live, 'live position')} can't be closed until it is restored.")
     if plans := owned[journals.STATUS_PLANNED]:
         lines.append(f"{_count(plans, 'open plan')} can't be closed until it is restored.")
     return "\n".join(lines)

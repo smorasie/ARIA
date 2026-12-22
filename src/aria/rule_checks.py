@@ -50,6 +50,7 @@ class Facts:
     margin_limit: float | None
     reward_ratio: float | None
     answers: dict
+    forex: bool = False  # sized in units, so a limit on contracts doesn't apply
 
     @property
     def closed_day(self) -> date | None:
@@ -132,6 +133,7 @@ def facts(journal: dict, *, planning_at: datetime | None = None) -> Facts:
         margin_limit=_number(saved.get(f"margin_budget_{suffix}")),
         reward_ratio=_number(_part(journal, "plan", "reward", "risk_reward_ratio")),
         answers=_answers(journal),
+        forex=bool(_part(journal, "instrument", "base_currency")),
     )
 
 
@@ -195,11 +197,14 @@ def _one_trade(rule: Rule, trade: Facts) -> tuple[str, str] | None:
                 return None
             return _over(-trade.net, _limit(params, trade, trade.risk_limit), trade, "Loss")
         case "margin":
-            slack = 0.005 * (trade.size or 0) + _CENT
+            # Futures margin per contract is saved to the cent; per unit of forex isn't.
+            slack = _CENT if trade.forex else 0.005 * (trade.size or 0) + _CENT
             return _over(
                 trade.margin, _limit(params, trade, trade.margin_limit), trade, "Margin", slack
             )
         case "contracts":
+            if trade.forex:
+                return None
             if trade.size is None:
                 return UNKNOWN, "the contracts aren't recorded"
             if trade.size > limit:
@@ -401,7 +406,7 @@ def _loss_total(rule: Rule, trades: list[Facts], planning: Facts | None) -> list
             found[trade] = BROKEN, f"The {period} had already lost {_money(-realised, trade)}"
         elif trade is planning and trade.risk is not None:
             open_risk = sum(
-                other.risk or 0 for other in trades if other.status == journals.STATUS_PLANNED
+                other.risk or 0 for other in trades if other.status in journals.UNCLOSED
             )
             if realised - open_risk < -limit - _CENT:
                 shown = f"{_money(open_risk - realised, trade)}, limit {_money(limit, trade)}"
@@ -456,9 +461,11 @@ def check_plan(found: list[Rule], records: list[dict], plan: dict, now: datetime
     candidate = facts(plan, planning_at=now)
     earlier = closed_trades(records)
     for record in records:
-        if _part(record, "execution", "status") == journals.STATUS_PLANNED:
+        status = _part(record, "execution", "status")
+        if status in journals.UNCLOSED:
             other = facts(record)
-            if other.day == now.date():
+            # A live position counts whenever it was opened; its risk is still on.
+            if status == journals.STATUS_LIVE or other.day == now.date():
                 earlier.append(other)
     results = []
     for rule in found:

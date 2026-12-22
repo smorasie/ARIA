@@ -173,6 +173,8 @@ def describe(group: Group) -> str:
     for status, count in sorted(statuses.items()):
         if status == journals.STATUS_PLANNED:
             counts.append(f"{count} open plan{'' if count == 1 else 's'}")
+        elif status == journals.STATUS_LIVE:
+            counts.append(f"{count} live position{'' if count == 1 else 's'}")
         elif status == journals.STATUS_CLOSED:
             counts.append(f"{count} closed ({sum(closed):+,.2f} {currency})")
         else:
