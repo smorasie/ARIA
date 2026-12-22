@@ -1,9 +1,10 @@
 # ARIA project phases
 
 - **Finished:** Phase 0 — Foundation
-- **Current:** Phase 4 — Conversation and terminal experience
-- **Next task:** none planned
-- **Not planned:** 1.8 Forex in the terminal and journal, and further design work on the app
+- **Built:** Phases 1 to 4, including forex, with a few tasks still open (1.10, 2.5, 4.5)
+- **Current:** Phase 5 — AI analysis with Claude Code and Codex (reviews and questions work)
+- **Next task:** 5.3 polish closing notes, and 5.4 preview what will be sent
+- **Not planned:** further design work on the app
 
 ## Open questions
 
@@ -19,12 +20,16 @@ The user talks to ARIA in plain English, through a local Ollama model.
 1. **Plan:** the user asks ARIA for a position size. ARIA calculates it and creates
    a journal file, `data/user/YYMMDD-HHMM-{instrument}.json`, in the home currency.
    If an exchange rate is missing or over 12 hours old, ARIA asks for it.
-2. **Second opinion (Phase 5):** ARIA asks whether to share the file with Claude
-   Code, Codex or both. Their notes are added to the journal.
+2. **Open:** when the position is opened, the user says `go live` and ARIA records the
+   actual size, price and time.
 3. **Decide:** the user reviews the file and decides whether to open the position.
 4. **Close:** the user gives ARIA the closing information: times, opening and closing
-   prices, and final thoughts as bullet points. ARIA records it in the same file.
-5. **Polish (Phase 5):** ARIA asks whether to send the closing notes to AI to polish.
+   prices, and final thoughts as bullet points. ARIA also asks whether the plan was
+   followed, and for mistakes, feelings and the lesson. ARIA records it in the same file.
+5. **Second opinion:** if Claude Code or Codex is connected, ARIA offers to send the closed
+   journal for review. The user can also ask them questions, and they remember earlier
+   reviews. Nothing is sent unless the user says yes.
+6. **Polish (not built yet):** ARIA asks whether to send the closing notes to AI to polish.
 
 ## Project rules
 
@@ -37,7 +42,8 @@ These apply to every phase.
    deterministic, tested code. AI interprets those results and does not
    calculate them.
 4. **ARIA stays in its folder.** It only runs inside the project, keeps its data in
-   `data/user/`, and only connects to Ollama on this machine.
+   `data/user/`, and only connects to Ollama on this machine. The exception is Claude
+   Code and Codex, which the user connects, and which only get a journal on a yes.
 5. **The model only talks.** It can't invent figures: Python refuses numbers the user
    did not state, asks for exchange rates directly, prints results itself and asks
    before saving anything.
@@ -70,7 +76,7 @@ The core is done. The remaining tasks can wait until they are needed.
 | ✅ | 1.5 Exchange rates entered by the user, asked for again after 12 hours: `aria rate` |
 | ✅ | 1.6 Margin saved in the home currency |
 | ✅ | 1.7 First-run setup, remembered details and a weekly account size reminder |
-| ⏸ | 1.8 Forex in the terminal and journal, asking for each currency's rate to the home currency, with earnings in the home currency |
+| ✅ | 1.8 Forex in the terminal, chat and journal: any currency pair, sized in units or lots, with risk and earnings in the home currency |
 | ✅ | 1.9 Several paper and live accounts, with journals and chats assigned to one |
 | ⬜ | 1.10 Balance history: deposits, withdrawals and resets |
 | ✅ | 1.11 Archive, restore and reset accounts |
@@ -88,6 +94,7 @@ in `data/user/` are the journal; the database holds the account and instruments.
 | ✅ | 2.2 Record closing information: `aria close` |
 | ✅ | 2.3 Mark a plan as not taken, so it is left out of results: `aria skip` |
 | ✅ | 2.4 Add opening time, closing time and notes headers to the current journals |
+| ✅ | 2.6 Closing review: followed the plan, mistakes, emotional state and lesson |
 | ⬜ | 2.5 Check journals for missing or inconsistent data |
 
 ## Phase 3 — Performance analysis
@@ -115,18 +122,21 @@ app is built. No further design work is planned.
 |---|---|
 | ✅ | 4.1 Plain-English chat through Ollama: run `aria` |
 | ✅ | 4.2 Choose the best Ollama model for conversation: `qwen3:8b` for now, may be upgraded later |
-| ✅ | 4.3 First look: black with red accents, and the logo from the concept art |
+| ✅ | 4.3 First look: black with red accents, and an animated mascot |
 | ✅ | 4.4 First version of the app: setup window, account and results panel, and separate chats |
 | ⬜ | 4.5 Polish closing notes with the local model, keeping the originals |
+| ✅ | 4.6 Loading screen: your files are checked, a lensed black hole is drawn, and any key opens the app |
 
-## ⬜ Phase 5 — AI analysis with Claude Code and Codex
+## Phase 5 — AI analysis with Claude Code and Codex
 
-**Goal:** get a second opinion on plans, polish closing notes, and run deeper analysis.
+**Goal:** get a second opinion on trades, polish closing notes, and run deeper analysis.
 
 | | Task |
 |---|---|
-| ⬜ | 5.1 Decide how ARIA connects to them |
-| ⬜ | 5.2 After planning: ask whether to use Claude Code, Codex or both, and save their notes in the journal |
-| ⬜ | 5.3 After closing: ask whether to send notes to AI, and keep the originals alongside the polished version |
+| ✅ | 5.1 Decide how ARIA connects to them: their command-line programs, run read-only on a copy of one journal |
+| ✅ | 5.2 Detect them at startup, connect with a name of the user's choice, and send a closed journal for review, after closing or on request |
+| ✅ | 5.3 Ask them questions in chat or with `aria ask`, in one ongoing conversation each that remembers earlier reviews |
 | ⬜ | 5.4 Show exactly what will be sent before sending it |
-| ⬜ | 5.5 Send journal data and calculated statistics for deeper analysis |
+| ⬜ | 5.5 After planning: ask for a second opinion on the plan |
+| ⬜ | 5.6 Ask whether to send closing notes to AI to polish, keeping the originals |
+| ⬜ | 5.7 Send calculated statistics, not only one journal, for deeper analysis |
