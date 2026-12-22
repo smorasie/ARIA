@@ -16,9 +16,24 @@ __pycache__/
 *.db-wal
 *.db-shm
 
-# user data
+# data: only the README, one synthetic example journal and the empty user folder are kept
+data/*
+!data/README.md
+!data/dummy/
+data/dummy/*
+!data/dummy/trade_example.json
+!data/user/
 data/user/*
 !data/user/.gitkeep
+
+# screenshots and reference pictures
+artifacts/
+
+# anything that looks like personal data or secrets, wherever it is
+*.zip
+*.csv
+.env.*
+!.env.example
 
 # change logs (local only)
 docs/changes/
