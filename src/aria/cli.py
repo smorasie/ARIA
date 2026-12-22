@@ -443,16 +443,17 @@ def _close(args) -> int:
             quantity = prompts.ask_quantity()
     # Check everything before asking for notes, so a typo never loses them.
     opened_at = (
-        journals.parse_utc_time(args.opened, date)
+        journals.parse_trade_time(args.opened, date)
         if args.opened
         else journals.trade_times(journal)[0]
         if live
         else prompts.ask_time("Opening time UTC (HH:MM)", date)
     )
+    day = f"{opened_at:%Y-%m-%d}"
     closed_at = (
-        journals.parse_utc_time(args.closed, date)
+        journals.parse_trade_time(args.closed, day)
         if args.closed
-        else prompts.ask_time("Closing time UTC (HH:MM)", date, not_before=opened_at)
+        else prompts.ask_time("Closing time UTC (HH:MM)", day, not_before=opened_at)
     )
     pnl = args.pnl
     if pnl is None:

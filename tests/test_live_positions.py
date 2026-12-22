@@ -111,6 +111,7 @@ def test_the_rule_only_covers_live_positions_in_one_account(folder):
 
 
 def test_closing_takes_the_live_position_and_asks_only_what_is_new(folder, monkeypatch):
+    monkeypatch.setattr(journals, "now", lambda: NOW.replace(hour=12))
     account = _account()
     live = _plan(account)
     _plan(account, "short", minute=1)  # a waiting plan mustn't get in the way
@@ -221,6 +222,7 @@ def test_the_actual_size_price_and_time_are_recorded(folder, monkeypatch):
 
 
 def test_closing_in_chat_keeps_the_recorded_opening_price(folder, monkeypatch):
+    monkeypatch.setattr(journals, "now", lambda: NOW.replace(hour=12))
     account = _account()
     live = _plan(account)
     journals.go_live(live, opened_at=NOW, quantity=1, actual_entry=6851)
@@ -446,3 +448,47 @@ def test_asking_to_plan_is_not_asking_what_is_open(folder, request_text):
     journals.go_live(_plan(account), opened_at=NOW)
 
     assert positions.answer(request_text, account["account_key"]) is None
+
+
+@pytest.mark.parametrize(
+    ("times", "saved"),
+    [
+        (["00:40", "2026-02-10 09:40"], "2026-02-10T09:40Z"),  # no date: asked again
+        (["2026-02-12 09:00", "2026-02-11 08:00"], "2026-02-11T08:00Z"),  # future: refused
+    ],
+)
+def test_a_trade_from_another_day_needs_a_real_date(folder, monkeypatch, times, saved):
+    monkeypatch.setattr(journals, "now", lambda: NOW.replace(day=11))
+    account = _account()
+    trade = _plan(account)
+    journals.go_live(trade, opened_at=NOW, actual_entry=6850)
+    pending = list(times)
+
+    def answer(prompt=""):
+        if "Closing price" in prompt:
+            return "6860"
+        if "Closing time" in prompt:
+            return pending.pop(0)
+        return _accept(prompt)
+
+    monkeypatch.setattr("builtins.input", answer)
+
+    _say(account, f"close {trade}")
+
+    assert not pending
+    assert journals.load_journal(trade)["execution"]["closed_at"] == saved
+
+
+def test_one_message_cannot_close_a_trade_from_another_day(folder):
+    account = _account()
+    trade = _plan(account)  # dated 10 February
+    runner = ToolRunner(account["account_key"])
+    runner.record_user_message("closed it. in at 6850 at 09:05, out at 6860 at 09:40, 2 contracts")
+
+    result = json.loads(runner.run("close_trade", {
+        "opening_price": 6850, "closing_price": 6860, "contracts": 2,
+        "opening_time": "09:05", "closing_time": "09:40",
+    }))
+
+    assert f"close {trade}" in result["ask_user"]
+    assert _status(trade) == "planned"

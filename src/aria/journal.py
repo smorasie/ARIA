@@ -488,6 +488,25 @@ def parse_utc_time(text: str, trade_date: str) -> datetime:
     return parsed.replace(tzinfo=timezone.utc)
 
 
+def now() -> datetime:
+    """The current time in UTC. Tests replace it."""
+    return datetime.now(timezone.utc)
+
+
+def parse_trade_time(text: str, trade_date: str) -> datetime:
+    """Parse a time given for a trade. ``HH:MM`` alone is only clear for a trade from today."""
+    today = f"{now():%Y-%m-%d}"
+    moment = parse_utc_time(text, today)
+    if len(text.strip()) <= 5 and trade_date != today:
+        raise ValueError(
+            f"This trade is from {trade_date}, so include the date, "
+            f"such as {trade_date} {text.strip()}."
+        )
+    if moment > now():
+        raise ValueError(f"{moment:%Y-%m-%d %H:%M} UTC hasn't happened yet.")
+    return moment
+
+
 def _require_positive(name: str, value) -> None:
     if (
         isinstance(value, bool)

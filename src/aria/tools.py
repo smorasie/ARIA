@@ -362,7 +362,7 @@ class ToolRunner:
             raise ValueError(
                 f"The user has not said {name} = {value}. Ask them for it as HH:MM UTC."
             )
-        return journals.parse_utc_time(normalized, trade_date)
+        return journals.parse_trade_time(normalized, trade_date)
 
     def _stated_notes(self, notes) -> list[str]:
         """Keep only the user's own words, so notes are never rewritten by the model."""
@@ -594,6 +594,13 @@ class ToolRunner:
         closing_price = self._stated_number("closing_price", closing_price)
         live = journal["execution"]["status"] == journals.STATUS_LIVE
         opened_at = journals.trade_times(journal)[0] if live else None
+        day = f"{opened_at:%Y-%m-%d}" if opened_at else date
+        if day != f"{journals.now():%Y-%m-%d}":
+            question = (
+                f"Trade {trade_id} is from {day}, so I need dates as well as times. "
+                f"Say: close {trade_id}."
+            )
+            return {"error": "The trade is from another day.", "ask_user": question}
         # A live position's size and opening time are known, so they aren't asked for.
         # A single time in the message is the closing time, not the opening one.
         said = self._user_text[-1] if self._user_text else ""
@@ -609,8 +616,8 @@ class ToolRunner:
             if forex.is_forex(journal) and re.search(r"\blots?\b", said):
                 contracts = forex.parse_size(f"{contracts} lots")
         if opened_at is None or len(_TIME_PATTERN.findall(said)) > 1:
-            opened_at = self._stated_time("opening_time", opening_time, date)
-        closed_at = self._stated_time("closing_time", closing_time, date)
+            opened_at = self._stated_time("opening_time", opening_time, day)
+        closed_at = self._stated_time("closing_time", closing_time, day)
         recorded = journal["execution"].get("actual_entry") if live else None
         # A model fills in the opening price even when the user only gave the closing one.
         if recorded is not None and not _OPENING_WORDS.search(said):
@@ -628,8 +635,8 @@ class ToolRunner:
         console.show(
             f"\nClosing {trade_id} in {accounts.display_name(account)} ({journal['instrument']['symbol']} "
             f"{journal['plan']['direction']}):\n"
-            f"  Opened {opened_at:%H:%M} UTC at {opening_price}\n"
-            f"  Closed {closed_at:%H:%M} UTC at {closing_price}\n"
+            f"  Opened {opened_at:%d %b %H:%M} UTC at {opening_price}\n"
+            f"  Closed {closed_at:%d %b %H:%M} UTC at {closing_price}\n"
             f"  Size: {forex.size_text(journal, contracts)}"
         )
         if realised_pnl is not None:

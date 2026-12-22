@@ -1,6 +1,6 @@
 """Close a position from chat by asking the user, so nothing is filled in for them."""
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 from aria import account_repository as accounts
 from aria import agents, console, forex, prompts, rule_book
@@ -61,19 +61,22 @@ def close_position(
         quantity = prompts.ask_with_default("Units or lots", forex.parse_size)
     else:
         quantity = prompts.ask_quantity()
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     opened_at = journals.trade_times(journal)[0] if live else None
     if opened_at is None:
         opened_at = prompts.ask_time("Opening time UTC (HH:MM)", journal["metadata"]["date"])
+    day = f"{opened_at:%Y-%m-%d}"
+    from_today = day == f"{journals.now():%Y-%m-%d}"
 
     def closing_time(text: str) -> datetime:
-        closed = journals.parse_utc_time(text, today)
+        closed = journals.parse_trade_time(text, day)
         if closed < opened_at:
             raise ValueError(f"That is before it opened at {opened_at:%d %b %H:%M} UTC.")
         return closed
 
     closed_at = prompts.ask_with_default(
-        "Closing time UTC (HH:MM)", closing_time, datetime.now(timezone.utc).strftime("%H:%M")
+        f"Closing time UTC ({'HH:MM' if from_today else 'YYYY-MM-DD HH:MM'})",
+        closing_time,
+        journals.now().strftime("%H:%M" if from_today else "%Y-%m-%d %H:%M"),
     )
     pnl = prompts.ask_optional_number(f"Realised P&L in {currency} from your platform")
     rate = None
@@ -85,7 +88,7 @@ def close_position(
     console.show(
         f"\n{trade_id}: in at {entry:g}, out at {exit_price:g}, "
         f"{forex.size_text(journal, quantity)}, "
-        f"{opened_at:%H:%M} to {closed_at:%H:%M} UTC"
+        f"{opened_at:%d %b %H:%M} to {closed_at:%d %b %H:%M} UTC"
     )
     if not prompts.confirm_for_account(
         f"Save this to the journal for {accounts.display_name(account)}?", account

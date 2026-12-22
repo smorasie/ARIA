@@ -59,7 +59,7 @@ def ask_quantity() -> int:
 def ask_time(label: str, trade_date: str, not_before: datetime | None = None) -> datetime:
     while True:
         try:
-            value = journals.parse_utc_time(console.ask(f"{label}: "), trade_date)
+            value = journals.parse_trade_time(console.ask(f"{label}: "), trade_date)
         except ValueError as error:
             console.show(error)
             continue
@@ -269,7 +269,7 @@ def move_to_live(
     actual_entry = ask_with_default("Opening price", _price, f"{price:g}" if price else None)
     opened_at = ask_with_default(
         "Opening time UTC (HH:MM)",
-        lambda text: journals.parse_utc_time(text, today),
+        lambda text: journals.parse_trade_time(text, today),
         opened or datetime.now(timezone.utc).strftime("%H:%M"),
     )
     margin = journals.margin_of(journal, quantity) or 0

@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -37,4 +38,12 @@ def keep_tests_away_from_real_agents(monkeypatch, tmp_path):
     monkeypatch.setattr(agents, "REVIEWS_DIR", tmp_path / "reviews")
     monkeypatch.setattr(
         agents, "_run", lambda *a, **k: pytest.fail("A test tried to start a real agent")
+    )
+
+
+@pytest.fixture(autouse=True)
+def late_in_the_day(monkeypatch):
+    """Tests close today's trades at fixed times, which must never be in the future."""
+    monkeypatch.setattr(
+        journals, "now", lambda: datetime.now(timezone.utc).replace(hour=23, minute=59)
     )
