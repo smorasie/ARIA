@@ -117,8 +117,8 @@ def test_closing_takes_the_live_position_and_asks_only_what_is_new(folder, monke
     journals.go_live(live, opened_at=NOW)
     runner = ToolRunner(account["account_key"])
     runner.record_user_message("Closed at 6860 at 09:30, got in at 6850")
-    # No final thoughts, then yes to saving.
-    answers = iter(["", "y"])
+    # No final thoughts, the four review questions skipped, then yes to saving.
+    answers = iter(["", "", "", "", "", "y"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers, "n"))
 
     # The model guesses the size and repeats the only time as the opening time.
@@ -149,7 +149,7 @@ def test_the_command_line_can_open_and_close_one(folder, monkeypatch):
     trade = _plan(account)
 
     assert cli.main(["live", trade, "--opened", "2026-02-10 09:05"]) == 0
-    answers = iter(["", "y", "y"])
+    answers = iter(["", "y", "", "", "", "y"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers, ""))
     assert cli.main([
         "close", "--exit", "6860", "--pnl", "100",
@@ -226,7 +226,7 @@ def test_closing_in_chat_keeps_the_recorded_opening_price(folder, monkeypatch):
     journals.go_live(live, opened_at=NOW, quantity=1, actual_entry=6851)
     runner = ToolRunner(account["account_key"])
     runner.record_user_message("Closed at 6860 at 09:30")
-    answers = iter(["", "y"])
+    answers = iter(["", "", "", "", "", "y"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers, "n"))
 
     # The model repeats the closing price as the opening price.

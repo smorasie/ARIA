@@ -566,7 +566,7 @@ def test_own_rule_is_asked_at_plan_and_close(book):
 def test_closing_shows_what_broke_and_still_saves(book):
     rules.save_rule("size_plan", {}, "all", "warn")
     saved = planned(book["paper"], at=MONDAY)
-    runner, screen = ToolRunner(book["paper"]["account_key"]), Answers("y", "n")
+    runner, screen = ToolRunner(book["paper"]["account_key"]), Answers("", "", "", "", "y", "n")
     runner.record_user_message("closed 20000 at 09:05 out 19990 at 09:20, 9 contracts")
     with console.use(screen):
         result = json.loads(runner.run("close_trade", {

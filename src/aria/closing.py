@@ -80,6 +80,7 @@ def close_position(
     if pnl is None:
         rate = forex.close_rate(journal, exit_price)
     notes = prompts.ask_bullets("Final thoughts")
+    review = prompts.ask_review()
     rule_answers = rule_book.ask_at_close(account, journal)
     console.show(
         f"\n{trade_id}: in at {entry:g}, out at {exit_price:g}, "
@@ -100,6 +101,7 @@ def close_position(
         opened_at=opened_at,
         closed_at=closed_at,
         trader_notes=notes,
+        **review,
         quote_to_account_rate=rate,
         realised_pnl=pnl,
         rule_answers=rule_answers,

@@ -296,7 +296,7 @@ def test_closed_trade_prices_cannot_start_a_new_plan(ready, answers):
     _planned(ready, answers)
     runner = ToolRunner()
     runner.record_user_message(CLOSE_TEXT)
-    answers("y", "n")
+    answers("", "", "", "", "y", "n")  # four review questions skipped
     closed = json.loads(
         runner.run("close_trade", {**CLOSE_ARGS, "notes": ["Waited for confirmation"]})
     )
@@ -379,7 +379,9 @@ CLOSE_ARGS = {
 
 def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, capsys):
     path = _planned(ready, answers)
-    answers("y", "n")  # confirm, keep the balance; the saved rate is fresh, so no rate question
+    # followed the plan, mistakes, feelings, lesson, confirm, keep the balance;
+    # the saved rate is fresh, so no rate question
+    answers("n", "Chased the entry", "", "Nervous", "", "Wait for the retest", "", "y", "n")
     # The model tries to reword the notes; Python uses the user's own bullets instead.
     model = ScriptedModel(
         _extracted(notes=["I displayed admirable patience."], **CLOSE_ARGS),
@@ -400,6 +402,10 @@ def test_close_keeps_the_users_words_and_python_does_the_pnl(ready, answers, cap
         "Waited for confirmation",
         "Took profit early",
     ]
+    assert journal["review"]["followed_plan"] is False
+    assert journal["review"]["mistakes"] == ["Chased the entry"]
+    assert journal["review"]["emotional_state"] == ["Nervous"]
+    assert journal["review"]["lesson"] == ["Wait for the retest"]
 
 
 def _close_as_journal(path, trade_id, net_pnl):
@@ -486,7 +492,7 @@ def test_invented_closing_details_are_refused(ready, answers, change, message):
 def test_declining_a_close_leaves_the_journal_unchanged(ready, answers):
     path = _planned(ready, answers)
     original = path.read_bytes()
-    answers("n")
+    answers("", "", "", "", "n")
     model = ScriptedModel(_extracted(**CLOSE_ARGS), _say("OK."))
 
     assistant.Conversation(model).send(CLOSE_TEXT)
@@ -496,7 +502,7 @@ def test_declining_a_close_leaves_the_journal_unchanged(ready, answers):
 
 def test_negative_platform_pnl_keeps_its_sign(ready, answers):
     path = _planned(ready, answers)
-    answers("y", "n")
+    answers("", "", "", "", "y", "n")  # four review questions skipped
     model = ScriptedModel(_extracted(realised_pnl=42.5, **CLOSE_ARGS), _say("OK."))
 
     assistant.Conversation(model).send(f"{CLOSE_TEXT}\nPlatform says -42.5")

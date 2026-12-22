@@ -229,6 +229,14 @@ def test_plan_and_close_a_trade_in_the_app(ready):
         assert "TEST short" in str(app.query_one("#plans", Static).render())
 
         await user.enter(CLOSE_TEXT)
+        await user.question("Did you follow the plan")
+        await user.enter("y")
+        await user.question("Any mistakes")
+        await user.enter("Moved my stop")
+        await user.question("How were you feeling")
+        await user.enter("Calm")
+        await user.question("lesson from this trade")
+        await user.enter("Be patient")
         await user.question("Save this to the journal")
         await user.enter("y")
         await user.question("Update PAPER · Main balance 8,000.00 → 8,112.20 GBP")
@@ -246,6 +254,10 @@ def test_plan_and_close_a_trade_in_the_app(ready):
     journal = json.loads(journals.journal_paths()[0].read_text())
     assert journal["execution"]["status"] == "closed"
     assert journal["review"]["trader_notes"] == ["Waited for confirmation", "Took profit early"]
+    assert journal["review"]["followed_plan"] is True
+    assert journal["review"]["mistakes"] == ["Moved my stop"]
+    assert journal["review"]["emotional_state"] == ["Calm"]
+    assert journal["review"]["lesson"] == ["Be patient"]
 
 
 def test_notes_question_takes_several_lines(ready):
@@ -259,6 +271,9 @@ def test_notes_question_takes_several_lines(ready):
         await user.enter(CLOSE_TEXT.splitlines()[0])
         await user.question("Final thoughts")
         await user.enter("- first\n\n- second")
+        for question in ("follow the plan", "Any mistakes", "How were you feeling", "lesson from"):
+            await user.question(question)
+            await user.enter("")
         await user.question("Save this")
         await user.enter("")
         await user.question("Update PAPER")

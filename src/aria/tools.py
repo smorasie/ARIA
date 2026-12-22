@@ -641,6 +641,7 @@ class ToolRunner:
         rate = None
         if realised_pnl is None:
             rate = forex.close_rate(journal, closing_price)
+        review = prompts.ask_review()
         rule_answers = rule_book.ask_at_close(account, journal)
         if not prompts.confirm_for_account(
             f"Save this to the journal for {accounts.display_name(account)}?", account
@@ -656,6 +657,7 @@ class ToolRunner:
             opened_at=opened_at,
             closed_at=closed_at,
             trader_notes=cleaned_notes,
+            **review,
             quote_to_account_rate=rate,
             realised_pnl=realised_pnl,
             rule_answers=rule_answers,

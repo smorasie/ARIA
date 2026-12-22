@@ -74,6 +74,16 @@ def ask_bullets(label: str) -> list[str]:
     return [line.removeprefix("- ").strip() for line in console.ask_lines(label)]
 
 
+def ask_review() -> dict:
+    """Ask the review questions for a closed trade. Every one can be skipped."""
+    return {
+        "followed_plan": ask_yes_no("Did you follow the plan?"),
+        "mistakes": ask_bullets("Any mistakes? Skip if none"),
+        "emotional_state": ask_bullets("How were you feeling? Skip if you'd rather not say"),
+        "lesson": ask_bullets("What is the lesson from this trade?"),
+    }
+
+
 def ask_yes_no(label: str) -> bool | None:
     while True:
         answer = console.ask(f"{label} [y/n, Enter to skip]: ").strip().lower()

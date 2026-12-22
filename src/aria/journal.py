@@ -567,6 +567,9 @@ def close_journal(
     closed_at: datetime,
     trader_notes: list[str] | None = None,
     followed_plan: bool | None = None,
+    mistakes: list[str] | None = None,
+    emotional_state: list[str] | None = None,
+    lesson: list[str] | None = None,
     quote_to_account_rate=None,
     realised_pnl=None,
     rule_answers: list[dict] | None = None,
@@ -648,6 +651,9 @@ def close_journal(
     )
     journal["review"]["followed_plan"] = followed_plan
     journal["review"]["trader_notes"] = list(trader_notes or [])
+    journal["review"]["mistakes"] = list(mistakes or [])
+    journal["review"]["emotional_state"] = list(emotional_state or [])
+    journal["review"]["lesson"] = list(lesson or [])
     if rule_answers:
         journal["review"]["rule_answers"] = list(rule_answers)
 

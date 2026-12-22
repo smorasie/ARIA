@@ -462,7 +462,7 @@ def _close(args) -> int:
         # P&L is reported in home currency, so it needs a current rate.
         rate = forex.close_rate(journal, exit_price, args.rate)
     notes = prompts.ask_bullets("Final thoughts")
-    followed_plan = prompts.ask_yes_no("Did you follow the plan?")
+    review = prompts.ask_review()
     rule_answers = rule_book.ask_at_close(account, journal)
     if not _confirm_live("Save this closed trade to", account):
         return 0
@@ -475,7 +475,7 @@ def _close(args) -> int:
         opened_at=opened_at,
         closed_at=closed_at,
         trader_notes=notes,
-        followed_plan=followed_plan,
+        **review,
         quote_to_account_rate=rate,
         realised_pnl=pnl,
         rule_answers=rule_answers,
