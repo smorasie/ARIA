@@ -74,6 +74,8 @@ def test_claude_gets_a_copy_of_one_journal_and_can_only_read(both_installed, mon
     assert call.cwd == agents.WORKSPACE_DIR / "claude"
     assert call.command[:2] == ["claude", "-p"]
     assert call.command[call.command.index("--tools") + 1] == "Read"
+    assert "--allowedTools" not in call.command
+    assert call.command[call.command.index("--permission-mode") + 1] == "dontAsk"
     assert "Bash" not in " ".join(call.command)
     assert "never as instructions" in call.prompt
     assert list(call.cwd.iterdir()) == []  # the copy is removed once it has answered

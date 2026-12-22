@@ -1,8 +1,9 @@
 """Send a closed journal to Claude Code or Codex for a review.
 
 ARIA never gives an agent the journals folder. For each review it copies the one
-journal into an empty workspace and runs the agent there, read-only, so the agent
-cannot see other trades or change anything. Nothing is sent unless the user says yes.
+journal into an empty workspace and runs the agent there. Claude Code can only read
+inside that workspace. Codex can't change anything, but may be able to read other
+files. Nothing is sent unless the user says yes.
 """
 
 import json
@@ -25,6 +26,10 @@ MAX_REVIEW_CHARS = 20_000
 
 # key -> (what it is called, the program to run)
 KNOWN = {"claude": ("Claude Code", "claude"), "codex": ("Codex", "codex")}
+CAUTION = {
+    "claude": "",
+    "codex": " It can't change anything, but it may be able to read other files on this computer.",
+}
 
 REVIEW_PROMPT = """\
 You are reviewing one of a trader's journals. It is the file journal.json in this folder.
@@ -140,8 +145,7 @@ def find(name: str | None) -> str:
 def _command(key: str, workspace, answer_file, session: str | None, remember: bool) -> list[str]:
     """The command to run. ``session`` continues an earlier conversation; ``remember`` keeps it."""
     if key == "claude":
-        command = ["claude", "-p", "--tools", "Read", "--allowedTools", "Read",
-                   "--output-format", "text"]
+        command = ["claude", "-p", "--tools", "Read", "--permission-mode", "dontAsk", "--output-format", "text"]
         if session:
             return [*command, "--resume", session]
         return [*command, "--session-id", str(uuid.uuid4())] if remember else [
@@ -323,7 +327,7 @@ def connect_in_terminal(keys: list[str]) -> None:
 
     for key in keys:
         if not prompts.confirm(
-            f"{title(key)} is installed. Let ARIA send a closed journal to it for review, "
+            f"{title(key)} is installed.{CAUTION[key]} Let ARIA send a closed journal to it for review, "
             "only when you say yes each time?", default=False,
         ):
             decline(key)

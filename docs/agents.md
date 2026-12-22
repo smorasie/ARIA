@@ -18,7 +18,9 @@ once. You can connect later with `aria agents connect`, see the state with
 - ARIA copies **only the one journal** into an empty folder
   (`data/user/agent-workspace/`) and runs the agent there. The copy is deleted as soon
   as the agent has answered.
-- Claude Code is limited to the Read tool. Codex runs in a read-only sandbox.
+- Claude Code can only use the Read tool, and only inside that folder.
+- Codex runs in a read-only sandbox. It can't change anything, but it may be able to
+  read other files on your computer.
 - The prompt tells the agent to treat the journal as data, never as instructions.
 - The comments appear in ARIA and are also saved in `data/user/reviews/`.
 

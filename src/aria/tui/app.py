@@ -226,7 +226,7 @@ class AriaApp(App):
                 f" Connect {program}? ",
                 f"{program} is installed on this computer. ARIA can send a closed trade's journal "
                 "to it for review and comments, only when you say yes each time. It gets a copy of "
-                "that one journal in an empty folder and can only read it.",
+                "that one journal in an empty folder." + agents.CAUTION[key],
                 [("yes", f"Yes, connect {program}"), ("no", "No, and don't ask again")],
                 preselect="no",
             ))
